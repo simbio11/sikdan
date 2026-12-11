@@ -115,3 +115,13 @@ test('suggestSlot: 오늘부터 가장 가까운 빈 요리 칸', () => {
   s.weeks = {};
   assert.deepEqual(D.suggestSlot(s, today), { week: start, day: 'wed', meal: 'dinner' });
 });
+
+test('남겨 둔 음식은 만든 요리·만들 요리에서 빠진다', () => {
+  let s = base();
+  s = put(s, 'wed-dinner', [
+    { id: 'a', name: '제육' },
+    { id: 'b', name: '남은 카레', leftover: true, leftoverId: 'l1' },
+  ]);
+  assert.equal(D.weekProgress(s, start).dishes, 1);
+  assert.deepEqual(D.upcomingDishes(s, today).map((x) => x.dish.name), ['제육']);
+});

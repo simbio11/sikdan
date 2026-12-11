@@ -20,7 +20,8 @@ function weekEntries(state, start) {
 // 이번 주 진행: 요리 칸, 채운 칸, 요리 수, 만든 요리 수
 export function weekProgress(state, start) {
   const entries = weekEntries(state, start);
-  const dishes = entries.flatMap((e) => e.slot.dishes);
+  // 남겨 둔 음식은 새로 만드는 요리가 아니라서 세지 않는다.
+  const dishes = entries.flatMap((e) => e.slot.dishes).filter((d) => !d.leftover);
   return {
     cookSlots: entries.length,
     filled: entries.filter((e) => e.slot.dishes.length).length,
@@ -39,7 +40,7 @@ export function upcomingDishes(state, today, limit = 20) {
     for (const e of weekEntries(state, s)) {
       if (e.date < today) continue;
       for (const dish of e.slot.dishes) {
-        if (!dish.cookedAt) out.push({ ...e, dish });
+        if (!dish.cookedAt && !dish.leftover) out.push({ ...e, dish });
       }
     }
   }

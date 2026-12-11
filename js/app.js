@@ -1863,7 +1863,12 @@ async function start() {
   await store.init();
   store.subscribe(render);
   watchSync();
-  window.addEventListener('hashchange', render);
+  window.addEventListener('hashchange', () => {
+    // 다른 화면으로 가면 열려 있던 창은 닫는다.
+    const dlg = $('#dialog');
+    if (dlg?.open) dlg.close();
+    render();
+  });
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => setupAlerts()).catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
