@@ -81,14 +81,18 @@ export function createStore(backend = defaultBackend()) {
       return state;
     },
     // fn(state) → 새 state. 바로 화면에 반영하고 저장은 순서대로 한다.
-    update(fn) {
-      state = normalizeState(fn(state));
+    // 고칠 때마다 updatedAt 을 남긴다(드라이브 동기화에서 어느 쪽이 새것인지 가린다).
+    // 드라이브에서 받아 온 내용으로 바꿀 때는 keepStamp 로 받아 온 시각을 그대로 둔다.
+    update(fn, { keepStamp = false } = {}) {
+      const next = normalizeState(fn(state));
+      if (!keepStamp) next.updatedAt = new Date().toISOString();
+      state = next;
       listeners.forEach((l) => l(state));
       saving = saving.then(() => backend.save(state)).catch(() => {});
       return saving;
     },
-    replace(next) {
-      return this.update(() => next);
+    replace(next, opts) {
+      return this.update(() => next, opts);
     },
     subscribe(fn) {
       listeners.add(fn);

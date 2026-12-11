@@ -49,6 +49,8 @@ export function defaultSettings() {
     aiKey: '',
     aiModel: '', // 비우면 기본 모델
     theme: 'auto',
+    googleClientId: '', // 드라이브 동기화용(기기마다)
+    driveAuto: true, // 고칠 때마다 드라이브에 올리기(기기마다)
   };
 }
 
@@ -76,6 +78,7 @@ export function normalizeState(raw) {
     recipes: isObj(raw.recipes) ? raw.recipes : {},
     shopping: isObj(raw.shopping) && Array.isArray(raw.shopping.items) ? raw.shopping : null,
     settings: { ...base.settings, ...(isObj(raw.settings) ? raw.settings : {}) },
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
   };
 }
 
@@ -329,7 +332,7 @@ export function makeMemo(text, now = new Date()) {
   return {
     id: uid('memo'),
     text: raw,
-    title: withoutLinks || (yt ? '유튜브 영상' : raw),
+    title: cleanMemoTitle(withoutLinks) || (yt ? '유튜브 영상' : raw),
     links,
     youtubeId: yt,
     status: 'waiting',
@@ -452,4 +455,24 @@ export function nextCheckup(todayIso, checkupDay) {
     if (dayKeyOf(d) === checkupDay) return d;
   }
   return todayIso;
+}
+
+// ---------- 글 ----------
+
+// 마지막 글자에 받침이 있으면 '은', 없으면 '는'을 붙인다. 괄호 안 글자도 마지막 글자로 본다.
+export function withTopic(word) {
+  const w = String(word);
+  const last = [...w.replace(/[)\]\s.,!?]+$/, '')].pop() || '';
+  const code = last.charCodeAt(0) - 0xac00;
+  if (code < 0 || code > 11171) return `${w}은(는)`;
+  return `${w}${code % 28 ? '은' : '는'}`;
+}
+
+// "마파두부 먹고 싶다" → "마파두부". 메모 제목에서 끝의 바람 말투를 뗀다.
+const WISH_TAIL = /\s*(?:을|를)?\s*(?:꼭\s*)?(?:해\s*)?(?:먹고\s*싶(?:다|어|어요|음|네)|먹고싶(?:다|어|어요|음)|해\s*먹자|해먹자|먹자|만들어\s*(?:보기|보자|볼까|먹기)|해\s*보기|레시피)\s*[.!~ㅎㅋ]*$/;
+
+export function cleanMemoTitle(text) {
+  const t = String(text || '').replace(/\s+/g, ' ').trim();
+  const cut = t.replace(WISH_TAIL, '').trim();
+  return cut.length >= 1 ? cut : t;
 }

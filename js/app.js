@@ -1,6 +1,8 @@
 import * as M from './model.js';
 import * as K from './kitchen.js';
 import * as AI from './ai.js';
+import * as D from './dashboard.js';
+import * as S from './sync.js';
 import { createStore, exportBackup, importBackup } from './store.js';
 
 const store = createStore();
@@ -35,6 +37,7 @@ const ICONS = {
   shop: '<path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L21 8H6"/><circle cx="9" cy="20" r="1.3"/><circle cx="18" cy="20" r="1.3"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   check: '<path d="M5 12l5 5 9-10"/>',
+  cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 17.8 8.6 4.5 4.5 0 0 1 17.5 18z"/><path d="M9.5 13.5l2.5-2.5 2.5 2.5M12 11v5"/>',
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
 };
 
@@ -132,67 +135,118 @@ function render() {
   app.innerHTML = `
     <header class="topbar"><h1>${view.key === 'home' ? '이번 주 식단' : esc(view.label)}</h1>
       <span class="today">${M.formatMonthDay(today())} (${M.DAYS.find((d) => d.key === M.dayKeyOf(today())).label})</span>
+      ${S.looksLikeClientId(s.settings.googleClientId) ? `<button type="button" class="icon-btn gear sync ${syncClass()}" id="sync-btn" aria-label="드라이브 동기화" title="${esc(syncTitle())}">${icon('cloud')}</button>` : ''}
       <a href="#/settings" class="icon-btn gear ${view.key === 'settings' ? 'on' : ''}" aria-label="설정">${icon('settings')}</a></header>
     <main class="view view-${view.key}">${view.render(s)}</main>
     <nav class="tabbar">${VIEWS.filter((v) => v.tab).map((v) => `
       <a href="#/${v.key}" class="${v.key === view.key ? 'on' : ''}" aria-label="${v.label}">${icon(v.key)}<span>${v.label}</span></a>`).join('')}
     </nav>`;
   bind[view.key]?.(s);
+  const sb = $('#sync-btn');
+  if (sb) sb.onclick = () => syncNow({ interactive: true });
 }
 
 const bind = {};
 
 // ---------- 홈 ----------
 
+function whenLabel(date, t) {
+  const n = M.daysBetween(t, date);
+  const day = M.DAYS.find((d) => d.key === M.dayKeyOf(date)).label;
+  if (n === 0) return '오늘';
+  if (n === 1) return '내일';
+  return `${day}요일`;
+}
+
+function dishButton(start, key, d) {
+  return `<button type="button" class="dish ${d.cookedAt ? 'done' : ''}" data-recipe="${start}|${key}|${d.id}">${d.cookedAt ? icon('check') : ''}${esc(d.name)}</button>`;
+}
+
 function renderHome(s) {
   const t = today();
   const start = M.weekStart(t);
   const week = M.getWeek(s, start);
   const meals = M.todaysMeals(s, t);
-  const soon = M.useSoon(s.ingredients, t);
   const waiting = s.memos.filter((m) => m.status === 'waiting');
   const checkup = M.nextCheckup(t, s.settings.checkupDay);
   const checkupDays = M.daysBetween(t, checkup);
+  const progress = D.weekProgress(s, start);
+  const next = D.nextMeal(s, t);
+  const tip = D.todayTip(s, t);
+  const soonPlan = D.useSoonPlan(s, t);
+  const unrated = D.unratedDishes(s, t);
+  const shop = D.shoppingSummary(s, t);
+  const memos = D.newMemos(s);
 
   const dayKey = M.dayKeyOf(t);
-  const todayCard = meals.length
+  const todayDishes = meals.length
     ? meals.map((m) => `<div class="meal"><b>${m.label}</b>${m.slot.dishes.length
-        ? m.slot.dishes.map((d) => `<button type="button" class="dish ${d.cookedAt ? 'done' : ''}" data-recipe="${start}|${M.slotKey(dayKey, m.key)}|${d.id}">${d.cookedAt ? icon('check') : ''}${esc(d.name)}</button>`).join('')
-        : '<span class="muted">메뉴를 아직 안 정했어요</span>'}</div>`).join('')
-      + (meals.some((m) => m.slot.dishes.length) ? '<p class="muted small">메뉴를 누르면 레시피를 보고, 다 만들면 재고에서 빼요.</p>' : '')
+        ? m.slot.dishes.map((d) => dishButton(start, M.slotKey(dayKey, m.key), d)).join('')
+        : '<a class="muted small" href="#/plan">메뉴 정하기</a>'}</div>`).join('')
     : '<p class="muted">오늘은 요리할 끼니가 없어요.</p>';
+  let nextLine = '';
+  if (next && next.date === t) {
+    nextLine = next.missing.length
+      ? `<p class="need">${icon('shop')}<span>${next.meal.label}에 사야 할 것: <b>${esc(next.missing.join(', '))}</b></span></p>`
+      : next.known ? `<p class="need ok">${icon('check')}<span>${next.meal.label} 재료는 집에 다 있어요.</span></p>` : '';
+  } else if (next) {
+    nextLine = `<p class="next">다음 요리는 <b>${whenLabel(next.date, t)} ${next.meal.label}</b> ${next.dishes.map((d) => dishButton(next.start, next.key, d)).join('')}
+      ${next.missing.length ? `<small class="muted">사야 할 것: ${esc(next.missing.join(', '))}</small>` : ''}</p>`;
+  }
+  if (meals.some((m) => m.slot.dishes.some((d) => !d.cookedAt))) nextLine += '<p class="muted small">메뉴를 누르면 레시피를 보고, 다 만들면 재고에서 빼요.</p>';
+
   const target = K.checkupTarget(t, s.settings.checkupDay);
   const done = s.settings.lastCheckup === target;
-  const shopLeft = s.shopping ? s.shopping.items.filter((i) => !i.checked).length : 0;
 
   const weekRows = M.weekDates(start).map((d) => {
     const cells = M.MEALS.map((m) => ({ m, slot: M.getSlot(week, M.slotKey(d.key, m.key)) }))
       .filter((c) => c.slot.cook);
     const body = cells.length
-      ? cells.map((c) => `<span class="mini"><i>${c.m.label}</i> ${c.slot.dishes.length ? esc(c.slot.dishes.map((x) => x.name).join(', ')) : '<em>비어 있음</em>'}</span>`).join('')
+      ? cells.map((c) => `<span class="mini"><i>${c.m.label}</i> ${c.slot.dishes.length ? c.slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join(', ') : '<em>비어 있음</em>'}</span>`).join('')
       : '<span class="muted">쉬는 날</span>';
-    return `<li class="${d.date === t ? 'is-today' : ''}"><span class="d">${d.label}</span><div>${body}</div></li>`;
+    return `<li class="${d.date === t ? 'is-today' : d.date < t ? 'past' : ''}"><a href="#/plan"><span class="d">${d.label}</span><div>${body}</div></a></li>`;
   }).join('');
 
+  const stats = [
+    { href: '#/plan', icon: 'plan', value: progress.dishes ? `${progress.cooked}/${progress.dishes}` : `${progress.filled}/${progress.cookSlots}`, label: progress.dishes ? '이번 주 만든 요리' : '채운 칸' },
+    { href: '#/fridge', icon: 'fridge', value: s.ingredients.length, label: '냉장고 재료' },
+    { href: '#/shop', icon: 'shop', value: shop ? shop.left : 0, label: '살 것' },
+    { href: '#/memo', icon: 'memo', value: waiting.length, label: '먹고 싶은 것' },
+  ];
+
   return `
-    <section class="card">
-      <h2>오늘</h2>
-      ${todayCard}
+    ${tip ? `<a class="tip ${tip.level}" href="${tip.action ? `#/${tip.action}` : '#/plan'}">${icon(tip.level === 'ok' ? 'check' : 'spark')}<span>${esc(tip.text)}</span></a>` : ''}
+    <section class="card today-card">
+      <div class="card-head"><h2>오늘</h2>${progress.dishes ? `<div class="bar" aria-label="이번 주 ${progress.dishes}개 중 ${progress.cooked}개 만듦"><i style="width:${Math.round((progress.cooked / progress.dishes) * 100)}%"></i></div>` : ''}</div>
+      ${todayDishes}
+      ${nextLine}
     </section>
+    <nav class="stats">${stats.map((x) => `<a href="${x.href}">${icon(x.icon)}<b>${x.value}</b><small>${x.label}</small></a>`).join('')}</nav>
+    ${unrated.length ? `<section class="card">
+      <div class="card-head"><h2>어땠어요?</h2><small class="muted">다음 식단에 반영해요</small></div>
+      <ul class="rate-list">${unrated.slice(0, 3).map((x) => `<li><span><small class="muted">${x.day.label} ${x.meal.label}</small> ${esc(x.dish.name)}</span>
+        <span class="row"><button type="button" class="chip" data-rate="${x.start}|${x.key}|${x.dish.id}|good">좋았어요</button><button type="button" class="chip" data-rate="${x.start}|${x.key}|${x.dish.id}|bad">별로</button></span></li>`).join('')}</ul>
+      ${unrated.length > 3 ? `<p class="muted small">${unrated.length - 3}개 더 있어요. 주간 점검에서 한꺼번에 할 수 있어요.</p>` : ''}
+    </section>` : ''}
     <section class="card">
       <div class="card-head"><h2>먼저 쓸 재료</h2><a href="#/fridge" class="link">냉장고</a></div>
-      ${soon.length
-        ? `<div class="chips">${soon.map((i) => { const st = M.expiryStatus(i, t); return `<span class="chip ${st.level}">${esc(i.name)} <small>${st.label}</small></span>`; }).join('')}</div>`
+      ${soonPlan.length
+        ? `<div class="chips">${soonPlan.map((p) => `<span class="chip ${p.status.level}">${esc(p.ing.name)} <small>${p.status.label}</small>${p.uses.length ? `<small class="used">${whenLabel(p.uses[0].date, t)} ${esc(p.uses[0].dish)}</small>` : ''}</span>`).join('')}</div>`
         : `<p class="muted">${s.ingredients.length ? '3일 안에 기한이 끝나는 재료가 없어요.' : '냉장고에 재료를 적어 두면 여기서 먼저 쓸 것을 알려 줘요.'}</p>`}
     </section>
     <section class="card">
       <div class="card-head"><h2>이번 주 <small>${M.weekLabel(start)}</small></h2><a href="#/plan" class="link">식단표</a></div>
-      <p class="muted small">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움</p>
+      <p class="muted small">요리할 칸 ${progress.cookSlots}개 중 ${progress.filled}개 채움${progress.dishes ? ` · 요리 ${progress.dishes}개 중 ${progress.cooked}개 만듦` : ''}</p>
       <ul class="week-list">${weekRows}</ul>
     </section>
-    ${s.shopping && s.shopping.items.length ? `<section class="card">
-      <div class="card-head"><h2>장보기 <small>${M.weekLabel(s.shopping.week)}</small></h2><a href="#/shop" class="link">목록</a></div>
-      <p>${shopLeft ? `살 것 ${shopLeft}개가 남았어요.` : '목록에 있는 것을 다 샀어요.'}</p>
+    ${shop ? `<section class="card">
+      <div class="card-head"><h2>장보기 <small>${M.weekLabel(shop.week)}</small></h2><a href="#/shop" class="link">목록</a></div>
+      ${shop.left ? `<p>살 것 ${shop.left}개가 남았어요.</p><div class="chips">${shop.names.map((n) => `<span class="chip">${esc(n)}</span>`).join('')}${shop.left > shop.names.length ? `<span class="chip muted">외 ${shop.left - shop.names.length}개</span>` : ''}</div>` : '<p>목록에 있는 것을 다 샀어요.</p>'}
+    </section>` : ''}
+    ${memos.length ? `<section class="card">
+      <div class="card-head"><h2>먹고 싶은 것</h2><a href="#/memo" class="link">메모함</a></div>
+      <ul class="memo-mini">${memos.map((m) => `<li>${m.youtubeId ? icon('play', 'tiny') : ''}${esc(m.dish || m.title)}</li>`).join('')}</ul>
+      ${waiting.length > memos.length ? `<p class="muted small">모두 ${waiting.length}개가 기다리고 있어요.</p>` : ''}
     </section>` : ''}
     <section class="card checkup">
       <h2>주간 점검</h2>
@@ -242,6 +296,13 @@ function renderFridge(s) {
 bind.home = () => {
   document.querySelectorAll('[data-recipe]').forEach((b) => {
     b.onclick = () => { const [st, key, id] = b.dataset.recipe.split('|'); openRecipe(st, key, id); };
+  });
+  document.querySelectorAll('[data-rate]').forEach((b) => {
+    b.onclick = () => {
+      const [st, key, id, r] = b.dataset.rate.split('|');
+      store.update((x) => K.rateDish(x, st, key, id, r));
+      toast(r === 'good' ? '좋았던 메뉴로 기억할게요.' : '다음 식단에서는 빼 둘게요.');
+    };
   });
 };
 
@@ -672,13 +733,15 @@ function planMemo(memoId) {
   const thisWeek = M.weekStart(today());
   const weeks = [thisWeek, M.addDays(thisWeek, 7)];
   const meals = M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key));
+  const pick = D.suggestSlot(s, today());
   openDialog(`
     <h2>식단에 넣기 <small>${esc(memo.title)}</small></h2>
-    <label>주<select name="week">${weeks.map((w, i) => `<option value="${w}">${i ? '다음 주' : '이번 주'} (${M.weekLabel(w)})</option>`).join('')}</select></label>
+    <label>주<select name="week">${weeks.map((w, i) => `<option value="${w}" ${w === pick.week ? 'selected' : ''}>${i ? '다음 주' : '이번 주'} (${M.weekLabel(w)})</option>`).join('')}</select></label>
     <div class="grid2">
-      <label>요일<select name="day">${M.DAYS.map((d) => `<option value="${d.key}">${d.label}</option>`).join('')}</select></label>
-      <label>끼니<select name="meal">${meals.map((m) => `<option value="${m.key}" ${m.key === 'dinner' ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      <label>요일<select name="day">${M.DAYS.map((d) => `<option value="${d.key}" ${d.key === pick.day ? 'selected' : ''}>${d.label}</option>`).join('')}</select></label>
+      <label>끼니<select name="meal">${meals.map((m) => `<option value="${m.key}" ${m.key === pick.meal ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
     </div>
+    <p class="muted small">오늘부터 비어 있는 요리 칸 중 가장 가까운 칸을 골라 뒀어요.</p>
     <div class="row end"><button value="cancel" class="btn ghost">닫기</button><button type="button" class="btn" data-act="save">넣기</button></div>`, (form, close) => {
     form.querySelector('[data-act="save"]').onclick = () => {
       const f = new FormData(form);
@@ -987,6 +1050,16 @@ function renderSettings(s) {
       <p class="muted small">Gemini 키는 Google AI Studio(aistudio.google.com/apikey)에서 구글 계정으로 무료로 만들 수 있어요. Claude 키는 Anthropic Console에서 만들고 쓴 만큼 돈이 나가요. 키는 이 기기에만 저장되고 백업 파일에는 빠져요.</p>
       <div class="row"><button type="button" class="btn ghost" id="ai-test">${icon('spark')}AI 연결 시험</button></div>
 
+      <h2>기기 간 동기화</h2>
+      <p class="muted small">구글 드라이브의 이 앱 전용 숨은 폴더에 기록을 파일 하나로 저장해서, 폰과 컴퓨터에서 같은 냉장고·식단을 봐요. 처음 한 번 구글 클라우드에서 클라이언트 ID를 만들어 넣어야 해요. <a href="https://github.com/simbio11/sikdan/blob/main/docs/DRIVE-SYNC.md" target="_blank" rel="noopener">만드는 방법</a></p>
+      <label>구글 클라이언트 ID<input name="googleClientId" autocomplete="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com" value="${esc(st.googleClientId || '')}"></label>
+      <label class="check"><input type="checkbox" name="driveAuto" ${st.driveAuto !== false ? 'checked' : ''}> 연결돼 있으면 고칠 때마다 자동으로 올리기</label>
+      <p class="small" id="sync-state">${esc(syncTitle())}</p>
+      <div class="row wrap"><button type="button" class="btn ghost" id="sync-go">${icon('cloud')}드라이브와 맞추기</button>
+        ${tokenValid() ? '<button type="button" class="btn ghost" id="sync-off">연결 끊기</button>' : ''}
+        ${globalThis.localStorage?.getItem(BEFORE_SYNC) ? '<button type="button" class="btn ghost" id="sync-before">받기 전 기록 파일로 받기</button>' : ''}</div>
+      <p class="muted small">AI 키와 클라이언트 ID는 드라이브에 올리지 않아요. 두 기기에서 같이 고치면 나중에 고친 쪽이 남아요.</p>
+
       <h2>화면</h2>
       <label>테마<select name="theme"><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>기기 설정 따르기</option><option value="light" ${st.theme === 'light' ? 'selected' : ''}>밝게</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>어둡게</option></select></label>
       <div class="row end"><button type="button" class="btn" id="settings-save">저장</button></div>
@@ -1000,7 +1073,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.2 · 2단계</p>`;
+    <p class="muted small center">식단 v0.3 · 3단계</p>`;
 }
 
 bind.settings = () => {
@@ -1027,10 +1100,36 @@ bind.settings = () => {
         aiKey: String(f.get('aiKey') || '').trim(),
         aiModel: String(f.get('aiModel') || '').trim(),
         theme: f.get('theme'),
+        googleClientId: String(f.get('googleClientId') || '').trim(),
+        driveAuto: f.get('driveAuto') === 'on',
       },
     }));
     toast('저장했어요.');
   };
+  $('#sync-go').onclick = () => {
+    const f = new FormData($('#settings'));
+    const id = String(f.get('googleClientId') || '').trim();
+    if (!S.looksLikeClientId(id)) return toast('클라이언트 ID는 "숫자-글자.apps.googleusercontent.com" 모양이에요.', 4000);
+    if (id !== store.get().settings.googleClientId || (f.get('driveAuto') === 'on') !== store.get().settings.driveAuto) {
+      store.update((st) => ({ ...st, settings: { ...st.settings, googleClientId: id, driveAuto: f.get('driveAuto') === 'on' } }));
+    }
+    syncNow({ interactive: true });
+  };
+  $('#sync-off')?.addEventListener('click', () => {
+    S.revokeToken(sync.token);
+    sync.token = null;
+    sync.expiresAt = 0;
+    render();
+    toast('드라이브 연결을 끊었어요. 기록은 이 기기와 드라이브에 그대로 있어요.');
+  });
+  $('#sync-before')?.addEventListener('click', () => {
+    const blob = new Blob([globalThis.localStorage.getItem(BEFORE_SYNC)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `sikdan-before-sync-${today()}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  });
   $('#ai-test').onclick = async (e) => {
     const f = new FormData($('#settings'));
     const trial = { ...store.get().settings, aiProvider: f.get('aiProvider'), aiKey: String(f.get('aiKey') || '').trim(), aiModel: String(f.get('aiModel') || '').trim() };
@@ -1076,6 +1175,150 @@ bind.settings = () => {
   };
 };
 
+// ---------- 드라이브 동기화 ----------
+
+const sync = { token: null, expiresAt: 0, busy: false, timer: null, error: '' };
+const SYNC_META = 'sikdan:sync';
+const BEFORE_SYNC = 'sikdan:before-sync';
+
+function syncMeta() {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(SYNC_META) || '{}') || {};
+  } catch {
+    return {};
+  }
+}
+
+function setSyncMeta(m) {
+  try {
+    globalThis.localStorage?.setItem(SYNC_META, JSON.stringify({ ...syncMeta(), ...m }));
+  } catch {
+    // 저장 못 해도 다음에 다시 맞추면 된다
+  }
+}
+
+const tokenValid = () => !!sync.token && Date.now() < sync.expiresAt - 60000;
+
+function syncClass() {
+  if (sync.busy) return 'busy';
+  if (sync.error) return 'err';
+  return tokenValid() ? 'on' : 'off';
+}
+
+function fmtTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
+function syncTitle() {
+  const meta = syncMeta();
+  if (sync.busy) return '드라이브와 맞추는 중';
+  if (sync.error) return sync.error;
+  const last = meta.at ? `마지막으로 맞춘 때 ${fmtTime(meta.at)}` : '아직 맞춘 적 없어요';
+  return tokenValid() ? `${last} · 연결됨` : `${last} · 눌러서 연결`;
+}
+
+function paintSync() {
+  const b = $('#sync-btn');
+  if (b) {
+    b.className = `icon-btn gear sync ${syncClass()}`;
+    b.title = syncTitle();
+  }
+  const st = $('#sync-state');
+  if (st) st.textContent = syncTitle();
+}
+
+// 받아 오기 전에 이 기기 기록을 한 벌 남겨 둔다(설정에서 파일로 받을 수 있음).
+function keepBeforeSync(state) {
+  try {
+    globalThis.localStorage?.setItem(BEFORE_SYNC, exportBackup(state));
+  } catch {
+    // 너무 크면 남기지 못한다
+  }
+}
+
+async function syncNow({ interactive = false, choice = null } = {}) {
+  const id = store.get().settings.googleClientId;
+  if (!S.looksLikeClientId(id)) {
+    if (interactive) toast('설정에서 구글 클라이언트 ID를 먼저 넣어 주세요.');
+    return;
+  }
+  if (sync.busy) return;
+  if (!tokenValid()) {
+    if (!interactive) return;
+    try {
+      const t = await S.requestToken(id);
+      sync.token = t.token;
+      sync.expiresAt = t.expiresAt;
+    } catch (e) {
+      sync.error = e.message;
+      paintSync();
+      toast(e.message, 4500);
+      return;
+    }
+  }
+  sync.busy = true;
+  sync.error = '';
+  paintSync();
+  try {
+    await store.flush();
+    const r = await S.syncOnce({ state: store.get(), token: sync.token, lastSynced: syncMeta().lastSynced || null, choice });
+    if (r.action === 'ask') {
+      sync.busy = false;
+      paintSync();
+      askFirstSync(r);
+      return;
+    }
+    const at = new Date().toISOString();
+    if (r.action === 'pull') {
+      keepBeforeSync(store.get());
+      setSyncMeta({ lastSynced: r.lastSynced, fileId: r.fileId, at });
+      await store.replace(r.state, { keepStamp: true });
+      toast(r.conflict ? '두 기기에서 고쳐서, 나중에 고친 드라이브 기록을 받았어요.' : '드라이브에서 새 기록을 받았어요.', 3500);
+    } else {
+      setSyncMeta({ lastSynced: r.lastSynced, fileId: r.fileId, at });
+      if (r.action === 'push' && r.conflict) toast('두 기기에서 고쳐서, 나중에 고친 이 기기 기록을 올렸어요.', 3500);
+      else if (interactive) toast(r.action === 'push' ? '드라이브에 올렸어요.' : '드라이브와 같아요.');
+    }
+  } catch (e) {
+    if (e.code === 'auth') sync.token = null;
+    sync.error = e.message || '드라이브와 맞추지 못했어요.';
+    if (interactive || e.code === 'auth') toast(sync.error, 4500);
+  } finally {
+    sync.busy = false;
+    paintSync();
+  }
+}
+
+function askFirstSync(r) {
+  openDialog(`
+    <h2>어느 기록을 남길까요?</h2>
+    <p>드라이브에 이미 식단 기록이 있고${r.remoteUpdatedAt ? `(${fmtTime(r.remoteUpdatedAt)}에 고침)` : ''}, 이 기기에도 기록이 있어요(${fmtTime(store.get().updatedAt)}에 고침).</p>
+    <p class="muted small">하나를 고르면 다른 쪽은 그 내용으로 바뀌어요. 드라이브 기록을 받으면 지금 이 기기 기록은 설정에서 파일로 한 번 받을 수 있게 남겨 둬요.</p>
+    <div class="row end wrap">
+      <button value="cancel" class="btn ghost">닫기</button>
+      <button type="button" class="btn ghost" data-act="push">이 기기 기록 올리기</button>
+      <button type="button" class="btn" data-act="pull">드라이브 기록 받기</button>
+    </div>`, (form, close) => {
+    form.querySelector('[data-act="push"]').onclick = () => { close(); syncNow({ interactive: true, choice: 'push' }); };
+    form.querySelector('[data-act="pull"]').onclick = () => { close(); syncNow({ interactive: true, choice: 'pull' }); };
+  });
+}
+
+// 연결돼 있으면 고친 뒤 몇 초 있다가 올리고, 앱으로 돌아오면 새 기록이 있는지 본다.
+function watchSync() {
+  store.subscribe((st) => {
+    if (!st.settings.driveAuto || !tokenValid()) return;
+    if (st.updatedAt && st.updatedAt === syncMeta().lastSynced) return;
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(() => syncNow(), 4000);
+  });
+  document.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && tokenValid()) syncNow();
+  });
+}
+
 // ---------- 시작 ----------
 
 function readShare() {
@@ -1093,6 +1336,7 @@ async function start() {
   readShare();
   await store.init();
   store.subscribe(render);
+  watchSync();
   window.addEventListener('hashchange', render);
   render();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});

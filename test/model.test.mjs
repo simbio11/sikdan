@@ -131,7 +131,8 @@ test('makeMemo: 링크와 메뉴 이름 분리', () => {
   const onlyLink = M.makeMemo('https://youtu.be/abc');
   assert.equal(onlyLink.title, '유튜브 영상');
   const plain = M.makeMemo('  마파두부 먹고 싶다 ');
-  assert.equal(plain.title, '마파두부 먹고 싶다');
+  assert.equal(plain.title, '마파두부');
+  assert.equal(plain.text, '마파두부 먹고 싶다');
   assert.deepEqual(plain.links, []);
 });
 
@@ -219,4 +220,20 @@ test('저장 안 된 주도 기본 요리 칸으로 보인다(홈 화면)', () =
   const meals = M.todaysMeals(s, '2026-12-11');
   assert.deepEqual(meals.map((m) => m.key), ['dinner']);
   assert.equal(Object.keys(s.weeks).length, 0);
+});
+
+test('cleanMemoTitle: 바람 말투를 떼고 메뉴 이름만', () => {
+  assert.equal(M.cleanMemoTitle('마파두부 먹고 싶다'), '마파두부');
+  assert.equal(M.cleanMemoTitle('김치찌개 해 먹자'), '김치찌개');
+  assert.equal(M.cleanMemoTitle('닭갈비 먹고싶어!'), '닭갈비');
+  assert.equal(M.cleanMemoTitle('파스타를 만들어 보자'), '파스타');
+  assert.equal(M.cleanMemoTitle('된장찌개'), '된장찌개');
+  assert.equal(M.cleanMemoTitle('먹고 싶다'), '먹고 싶다');
+});
+
+test('withTopic: 받침에 따라 은/는', () => {
+  assert.equal(M.withTopic('두부'), '두부는');
+  assert.equal(M.withTopic('계란'), '계란은');
+  assert.equal(M.withTopic('애호박(2일 남음)'), '애호박(2일 남음)은');
+  assert.equal(M.withTopic('milk'), 'milk은(는)');
 });

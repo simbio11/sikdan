@@ -57,13 +57,13 @@ test('모든 화면이 오류 없이 그려지고 핵심 내용이 보임', asyn
   await new Promise((r) => setTimeout(r, 20));
 
   const views = {
-    home: ['오늘', '카레', '먼저 쓸 재료', '두부', '주간 점검', '점검 시작', '살 것 1개'],
+    home: ['오늘', '카레', '먼저 쓸 재료', '두부', '주간 점검', '점검 시작', '살 것 1개', '이번 주 만든 요리', '사야 할 것', '감자', '먹고 싶은 것', '김치찌개'],
     fridge: ['한 줄로 넣기', '두부', '계란', '만두', '추정'],
     plan: ['카레', M.weekLabel(start)],
     memo: ['김치찌개', 'i.ytimg.com/vi/abc', '&lt;b&gt;마파두부'],
     shop: ['식단표로 다시 계산', '채소·과일', '감자', '2개'],
     checkup: ['지난주 돌아보기', '1. 지난주 돌아보기'],
-    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', 'v0.2'],
+    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', '기기 간 동기화', '구글 클라이언트 ID', 'v0.3'],
   };
   for (const [key, expects] of Object.entries(views)) {
     location.hash = `#/${key}`;

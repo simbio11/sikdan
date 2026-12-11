@@ -44,3 +44,17 @@ test('backup: 엉뚱한 파일은 거절', () => {
   assert.throws(() => importBackup('{"hello":1}', null), /백업 파일이 아니에요/);
   assert.throws(() => importBackup('not json', null));
 });
+
+test('store: 고칠 때마다 updatedAt, 받아 온 기록은 시각을 그대로', async () => {
+  const backend = memoryBackend();
+  const store = createStore(backend);
+  await store.init();
+  assert.equal(store.get().updatedAt, undefined);
+  await store.update((s) => ({ ...s, memos: [] }));
+  const first = store.get().updatedAt;
+  assert.match(first, /^\d{4}-\d{2}-\d{2}T/);
+  const pulled = { ...store.get(), updatedAt: '2020-01-01T00:00:00.000Z' };
+  await store.replace(pulled, { keepStamp: true });
+  assert.equal(store.get().updatedAt, '2020-01-01T00:00:00.000Z');
+  assert.equal((await backend.load()).updatedAt, '2020-01-01T00:00:00.000Z');
+});
