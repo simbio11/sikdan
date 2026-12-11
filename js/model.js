@@ -56,6 +56,10 @@ export function defaultSettings() {
     webRecipe: true, // 레시피를 웹에서 찾아 출처와 함께
     notify: false, // 알림(기기마다)
     notifyTime: '09:00', // 안드로이드 앱 알림 시각(기기마다)
+    cookRemind: false, // 요리 전 알림(기기마다)
+    cookLead: 60, // 끼니 몇 분 전에 알릴지
+    mealTimes: { breakfast: '08:00', lunch: '12:30', dinner: '19:00' }, // 끼니 시각
+    videoSteps: true, // 레시피 영상에서 단계별 구간 찾기(Gemini)
     heliosUrl: '', // 하루판 서버 주소(기기마다)
     heliosToken: '', // 하루판 토큰(기기마다)
   };
@@ -459,7 +463,7 @@ export function todaysMeals(state, todayIso) {
   );
 }
 
-// 다음 정기점검 날짜(오늘이 점검 요일이면 오늘)
+// 다음 식단 계획 날짜(오늘이 계획 요일이면 오늘)
 export function nextCheckup(todayIso, checkupDay) {
   for (let i = 0; i < 7; i++) {
     const d = addDays(todayIso, i);

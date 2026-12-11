@@ -180,7 +180,7 @@ test('평가·고정·인분', () => {
   assert.equal(M.getSlot(M.getWeek(s, WEEK), 'mon-dinner').servings, 5);
 });
 
-test('점검할 주: 점검 요일부터는 다음 주, 그 전에는 이번 주', () => {
+test('계획할 주: 계획 요일부터는 다음 주, 그 전에는 이번 주', () => {
   assert.equal(K.checkupTarget('2026-12-13', 'sun'), WEEK); // 일요일
   assert.equal(K.checkupTarget('2026-12-11', 'sun'), '2026-12-07'); // 금요일 → 이번 주
   assert.equal(K.checkupTarget('2026-12-11', 'fri'), WEEK);

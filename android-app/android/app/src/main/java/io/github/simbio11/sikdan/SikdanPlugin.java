@@ -32,6 +32,7 @@ import java.util.Collections;
  * - shareText: 다른 앱으로 보내기 (카카오톡 등)
  * - copyText: 클립보드에 복사 (앱 화면에서는 웹 복사가 막힐 때가 있다)
  * - saveFile: 파일로 저장 (백업 등. 어디에 둘지 휴대폰 '파일' 화면에서 고른다)
+ * - keepAlive: 식단 계획을 AI 가 짜는 동안 앞쪽 서비스(PlanService)로 앱이 멈추지 않게 한다
  * - googleToken: 구글 드라이브 연결. 앱 화면(WebView) 안에서는 구글 로그인 창이 막혀서,
  *   휴대폰에 로그인된 구글 계정으로 드라이브 앱 전용 폴더(drive.appdata) 권한을 받는다.
  *   구글 클라우드에 이 앱(패키지 이름 + 서명 지문)을 '안드로이드' 클라이언트로 등록해야 한다 (docs/ANDROID.md).
@@ -81,6 +82,29 @@ public class SikdanPlugin extends Plugin {
         if (pendingShare != null) r.put("share", pendingShare);
         pendingShare = null;
         call.resolve(r);
+    }
+
+    // ---------- 식단 짜는 동안 멈추지 않게 ----------
+
+    @PluginMethod
+    public void keepAlive(PluginCall call) {
+        boolean on = Boolean.TRUE.equals(call.getBoolean("on", false));
+        Context ctx = getContext();
+        Intent i = new Intent(ctx, PlanService.class);
+        try {
+            if (on && PlanService.running) {
+                PlanService.update(ctx, call.getString("title", "식단 계획"), call.getString("text", "AI가 식단을 짜는 중이에요"));
+            } else if (on) {
+                i.putExtra("title", call.getString("title", "식단 계획"));
+                i.putExtra("text", call.getString("text", "AI가 식단을 짜는 중이에요"));
+                androidx.core.content.ContextCompat.startForegroundService(ctx, i);
+            } else {
+                ctx.stopService(i);
+            }
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("진행 알림을 띄우지 못했어요");
+        }
     }
 
     // ---------- 다른 앱으로 보내기 ----------

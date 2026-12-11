@@ -165,7 +165,7 @@ test('알림 고르기(서비스 워커와 같이 쓰는 스크립트)', () => {
   const ids = (list) => [...list].map((a) => a.id);
   assert.deepEqual(ids(alerts(s, '2026-12-14')), ['expiry', 'leftover']);
   assert.match(alerts(s, '2026-12-14')[0].body, /두부/);
-  // 일요일(점검일): 점검 안 했으면 알림, 했으면 없음
+  // 일요일(식단 계획 날): 계획 안 했으면 알림, 했으면 없음
   assert.ok(ids(alerts(s, '2026-12-20')).includes('checkup'));
   s.settings.lastCheckup = K.checkupTarget('2026-12-20', 'sun');
   assert.ok(!ids(alerts(s, '2026-12-20')).includes('checkup'));

@@ -27,7 +27,7 @@ test('알림 계획: 앞으로 7일 동안 정한 시각에, 지난 시각은 �
   assert.equal(first.kind, 'expiry');
   assert.equal(new Date(first.at).getHours(), 9);
   assert.equal(first.id, 2000);
-  // 일요일(12-20) 점검 알림, id 는 날짜 순번 6
+  // 일요일(12-20) 식단 계획 알림, id 는 날짜 순번 6
   const sun = plan.find((a) => a.kind === 'checkup');
   assert.equal(sun.day, '2026-12-20');
   assert.equal(sun.id, 2060);

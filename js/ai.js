@@ -2,6 +2,7 @@
 // AI 는 해석과 추천만 하고, 양 계산과 재고 차감은 kitchen.js 가 한다.
 import * as M from './model.js';
 import * as K from './kitchen.js';
+import * as MEDIA from './media.js';
 
 export const PROVIDERS = {
   gemini: { label: 'Google Gemini', defaultModel: 'gemini-flash-latest', keyUrl: 'https://aistudio.google.com/apikey' },
@@ -57,8 +58,8 @@ async function readBody(res) {
   }
 }
 
-// prompt: { system, user, maxTokens, images?: [{mime, data(base64)}], search?: true, messages?(Claude 이어 묻기) }
-export function buildRequest(settings, { system, user, maxTokens = 8000, images = [], search = false, messages = null }) {
+// prompt: { system, user, maxTokens, images?: [{mime, data(base64)}], search?: true, messages?(Claude 이어 묻기), video?(Gemini: 유튜브 주소) }
+export function buildRequest(settings, { system, user, maxTokens = 8000, images = [], search = false, messages = null, video = '' }) {
   const key = String(settings.aiKey || '').trim();
   const model = modelFor(settings);
   if (settings.aiProvider === 'claude') {
@@ -86,7 +87,14 @@ export function buildRequest(settings, { system, user, maxTokens = 8000, images 
       },
     };
   }
-  const parts = [...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })), { text: user }];
+  const parts = [
+    ...(video ? [{ file_data: { file_uri: video } }] : []),
+    ...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })),
+    { text: user },
+  ];
+  const gen = search ? { maxOutputTokens: maxTokens } : { responseMimeType: 'application/json', maxOutputTokens: maxTokens };
+  // 영상은 낮은 화질로 보면 토큰을 훨씬 덜 쓴다(단계 구간 찾기에는 충분)
+  if (video) gen.mediaResolution = 'MEDIA_RESOLUTION_LOW';
   return {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     init: {
@@ -96,7 +104,7 @@ export function buildRequest(settings, { system, user, maxTokens = 8000, images 
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts }],
         // 구글 검색을 쓸 때는 JSON 형식을 강제하지 않는다(검색 근거가 빠지는 일이 있어서). 답에서 JSON 을 꺼낸다.
-        generationConfig: search ? { maxOutputTokens: maxTokens } : { responseMimeType: 'application/json', maxOutputTokens: maxTokens },
+        generationConfig: gen,
         ...(search ? { tools: [{ google_search: {} }] } : {}),
       }),
     },
@@ -324,7 +332,8 @@ export function validateRecipe(data) {
   const errors = [];
   const name = str(data.name);
   const ingredients = cleanIngredients(data.ingredients);
-  const steps = (Array.isArray(data.steps) ? data.steps : []).map((s) => str(typeof s === 'string' ? s : s?.text)).filter(Boolean);
+  const rawSteps = (Array.isArray(data.steps) ? data.steps : []).filter((s) => str(typeof s === 'string' ? s : s?.text));
+  const steps = rawSteps.map((s) => str(typeof s === 'string' ? s : s.text));
   if (!name) errors.push('name 이 비어 있음');
   if (!ingredients.length) errors.push('ingredients 가 비어 있음');
   if (!steps.length) errors.push('steps 가 비어 있음');
@@ -349,8 +358,23 @@ export function validateRecipe(data) {
         .filter((s) => s && str(s.missing) && str(s.use))
         .map((s) => ({ missing: str(s.missing), use: str(s.use) }))
         .slice(0, 8),
+      ...recipeMedia(data, rawSteps.slice(0, 20)),
     },
   };
+}
+
+// 레시피에 딸린 사진·영상 주소(확인은 media.checkMedia 에서). 단계 사진은 단계 순서에 맞춘 배열.
+function recipeMedia(data, rawSteps) {
+  const out = {};
+  const image = MEDIA.cleanImage(data.image);
+  if (image) out.image = image;
+  const page = str(data.imagePage);
+  if (image && MEDIA.isHttps(page)) out.imagePage = page;
+  const video = MEDIA.cleanVideo(data.video);
+  if (video) out.video = video;
+  const imgs = rawSteps.map((s) => (typeof s === 'object' ? MEDIA.cleanImage(s.image) || null : null));
+  if (imgs.some(Boolean)) out.stepImages = imgs;
+  return out;
 }
 
 // ---------- 질문 만들기 ----------
@@ -441,6 +465,7 @@ export function draftContext(state, start, keys, memoIds, today) {
     leftovers: (state.leftovers || []).filter((l) => !l.expiresAt || l.expiresAt >= today)
       .map((l) => ({ name: l.name, servings: l.servings, useBy: l.expiresAt })),
     ...(state.settings.batchSides ? { batchSides: true } : {}),
+    saved: K.savedRecipes(state).filter((r) => r.rating !== 'bad').map((r) => r.name).slice(0, 30),
   };
 }
 
@@ -457,7 +482,8 @@ const DRAFT_RULES = `규칙(앞에 있을수록 중요):
 10. 요리마다 ingredients 에 그 끼니 인원(servings) 기준 양을 숫자와 단위(g, 개, 모, 단, ml, 큰술 등)로 적습니다. 밥(쌀)은 적지 않습니다.
 11. kcal 에는 그 요리 1인분의 대략 열량(밥 빼고)을 적습니다.
 12. leftovers 는 이미 만들어 둔 음식입니다. 기한(useBy) 안 끼니에서는 그만큼 요리를 줄여도 됩니다(다시 만들지 않음).
-13. batchSides 가 true 면 평일 칸의 반찬(side)은 주말에 한꺼번에 만들어 3~4일 두고 먹는 저장 반찬 2~3가지로 정하고, 같은 이름으로 여러 칸에 넣습니다(이 경우 규칙 5의 연속 금지는 반찬에 적용하지 않음).`;
+13. batchSides 가 true 면 평일 칸의 반찬(side)은 주말에 한꺼번에 만들어 3~4일 두고 먹는 저장 반찬 2~3가지로 정하고, 같은 이름으로 여러 칸에 넣습니다(이 경우 규칙 5의 연속 금지는 반찬에 적용하지 않음).
+14. saved 는 전에 만들어 본 레시피 보관함 요리입니다. 어울리면 가끔 넣어도 좋고, 넣을 때는 이름을 그대로 씁니다.`;
 
 const DISH_SCHEMA = '{"name":"요리 이름","role":"main|side|soup|rice|bowl","minutes":20,"kcal":400,"memoId":"(메모 메뉴일 때만)","ingredients":[{"name":"","qty":300,"unit":"g"}]}';
 
@@ -515,6 +541,16 @@ ${JSON.stringify({ plannedIngredients: ingredients || [], fridge, staples, disli
   };
 }
 
+// 웹 레시피에서 사진·영상도 받는다. 주소는 검색에서 실제로 본 것만(지어내지 않기).
+const WEB_MEDIA_FIELDS = `- video: 이 요리를 만드는 실제 유튜브 영상(youtube.com/watch 또는 youtu.be 주소)을 찾았으면 {"url":"","title":""}, 없으면 null. 레시피 단계는 되도록 이 영상과 같은 순서로
+- image: 참고한 레시피 페이지의 완성 사진 이미지 주소(https 로 시작하는 .jpg/.png/.webp 등 그림 파일 주소). 페이지에서 실제로 본 주소만, 모르면 빈 값
+- imagePage: 그 사진이 있던 페이지 주소
+- steps: [{"text":"단계 설명","image":"그 단계 사진 주소(페이지에 단계별 사진이 있을 때만, 없으면 빈 값)"}]`;
+
+function webRecipeSchema(servings) {
+  return `{"name":"","servings":${servings},"minutes":20,"kcal":450,"carbs":50,"protein":25,"fat":15,"video":{"url":"","title":""},"image":"","imagePage":"","ingredients":[{"name":"","qty":1,"unit":"개"}],"steps":[{"text":"","image":""}],"tips":[""],"substitutes":[]}`;
+}
+
 // 웹에서 실제 레시피를 찾아 정리한다. 출처 주소는 검색 결과(근거)에서 따로 받는다.
 export function webRecipePrompt({ name, servings, ingredients, fridge, staples, dislikes, memo, minutes, video }) {
   return {
@@ -522,14 +558,51 @@ export function webRecipePrompt({ name, servings, ingredients, fridge, staples, 
     user: `웹에서 "${name}" 레시피를 찾아 주세요. 한국 레시피 사이트, 요리 블로그, 유튜브 요리 영상처럼 실제로 사람들이 만들어 본 레시피를 1~3곳 참고해 ${servings}인분으로 정리합니다.${video ? `\n사용자가 메모에 남긴 영상이 있으니 이 영상의 레시피를 먼저 참고해 주세요: ${video.title ? `"${video.title}" ` : ''}${video.url}` : ''}${minutes ? `\n${minutes}분 안에 만들 수 있는 방법이면 더 좋아요.` : ''}
 집에 있는 재료를 되도록 쓰고, 없는 재료는 substitutes 에 대신 쓸 것을 적어 주세요. 찾은 레시피의 양을 ${servings}인분에 맞게 바꿉니다.
 ${RECIPE_FIELDS}
+${WEB_MEDIA_FIELDS}
 
-형식(JSON 만): ${recipeSchema(servings)}
+형식(JSON 만): ${webRecipeSchema(servings)}
 
 참고:
 ${JSON.stringify({ plannedIngredients: ingredients || [], fridge, staples, dislikes, memo: memo || undefined }, null, 1)}`,
     maxTokens: 8000,
     search: true,
   };
+}
+
+// 유튜브 영상을 보고 레시피 단계마다 영상 몇 분 몇 초인지 찾는다(Gemini 만 영상을 볼 수 있다).
+export function videoStepsPrompt(recipe, video) {
+  return {
+    system: BASE_SYSTEM,
+    user: `이 유튜브 영상은 "${recipe.name}" 만드는 영상입니다. 아래 레시피 단계마다 영상에서 그 단계가 시작되는 시각을 찾아 주세요.
+- time: "분:초" (예: "1:05"). 영상에 그 단계가 없으면 null
+- 단계 번호(step)는 1부터, 아래 순서 그대로
+
+단계:
+${recipe.steps.map((t, i) => `${i + 1}. ${t}`).join('\n')}
+
+형식: {"steps":[{"step":1,"time":"0:42"}]}`,
+    maxTokens: 2000,
+    video: recipe.video.url,
+  };
+}
+
+export function validateStepTimes(data, count) {
+  const list = Array.isArray(data) ? data : data?.steps;
+  if (!Array.isArray(list)) return { ok: false, errors: ['steps 배열이 없음'] };
+  const times = Array.from({ length: count }, () => null);
+  for (const x of list) {
+    const i = Math.round(Number(x?.step)) - 1;
+    if (i >= 0 && i < count) {
+      const t = MEDIA.parseTime(x.time);
+      times[i] = t != null && t < 4 * 3600 ? t : null;
+    }
+  }
+  return { ok: true, value: times };
+}
+
+export async function videoStepTimesAI(settings, recipe, fetchImpl) {
+  if (settings.aiProvider === 'claude' || !recipe?.video?.url || !recipe.steps?.length) return null;
+  return askJson(settings, videoStepsPrompt(recipe, recipe.video), (d) => validateStepTimes(d, recipe.steps.length), fetchImpl);
 }
 
 // 사진(냉장고·장바구니·영수증)에서 재료 뽑기
@@ -602,7 +675,8 @@ export async function recipeAI(state, dish, servings, today, fetchImpl) {
   const { memo, input } = recipeInput(state, dish, servings, today);
   const recipe = await askJson(state.settings, recipePrompt(input), validateRecipe, fetchImpl);
   const ms = memoSource(memo);
-  return { ...recipe, source: memo?.links?.[0] || '', sources: ms ? [ms] : [], web: false };
+  const memoVideo = memo?.youtubeId ? MEDIA.cleanVideo({ url: memo.links[0], title: memo.videoTitle || '' }) : null;
+  return { ...recipe, ...(memoVideo ? { video: memoVideo } : {}), source: memo?.links?.[0] || '', sources: ms ? [ms] : [], web: false };
 }
 
 // 웹에서 찾은 레시피. 검색이 안 되면(형식·모델·서버 문제) AI 가 쓰는 레시피로 바꿔서 알려 준다.
@@ -614,12 +688,20 @@ export async function webRecipeAI(state, dish, servings, today, fetchImpl, { vid
   try {
     const r = await askJson(state.settings, webRecipePrompt({ ...input, video }), validateRecipe, fetchImpl, { withMeta: true });
     const sources = [...(ms ? [ms] : []), ...r.sources.filter((x) => x.url !== ms?.url)].slice(0, 6);
-    return { ...r.value, source: memo?.links?.[0] || '', sources, searchHtml: r.searchHtml || '', web: true, fellBack: false };
+    // 메모에 남긴 유튜브 영상이 있으면 그 영상을 우선한다
+    const memoVideo = memo?.youtubeId ? MEDIA.cleanVideo({ url: memo.links[0], title: videoTitle }) : null;
+    return { ...r.value, ...(memoVideo ? { video: memoVideo } : {}), source: memo?.links?.[0] || '', sources, searchHtml: r.searchHtml || '', web: true, fellBack: false };
   } catch (e) {
     if (e instanceof AIError && ['auth', 'quota', 'nokey', 'network', 'refused'].includes(e.kind)) throw e;
     const recipe = await recipeAI(state, dish, servings, today, fetchImpl);
     return { ...recipe, fellBack: true };
   }
+}
+
+// 설정대로(웹에서 찾기 / AI 가 쓰기) 레시피 하나. 식단 계획에서 미리 찾을 때와 레시피 창에서 같이 쓴다.
+export async function dishRecipeAI(state, dish, servings, today, fetchImpl, { videoTitle = '' } = {}) {
+  if (state.settings.webRecipe === false) return recipeAI(state, dish, servings, today, fetchImpl);
+  return webRecipeAI(state, dish, servings, today, fetchImpl, { videoTitle });
 }
 
 export async function photoIngredientsAI(settings, images, today, kind, fetchImpl) {

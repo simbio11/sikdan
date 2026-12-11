@@ -7,6 +7,8 @@ import * as E from './extras.js';
 import * as N from './nutrition.js';
 import './alerts.js'; // globalThis.sikdanAlerts (서비스 워커와 같이 씀)
 import * as NATIVE from './native.js'; // 안드로이드 앱에서만 일한다
+import * as MEDIA from './media.js';
+import { createPlanner, progressText, sameKeys } from './planner.js';
 import { createStore, exportBackup, importBackup } from './store.js';
 
 const store = createStore();
@@ -18,11 +20,35 @@ const ui = {
   fridgeQuery: '',
   memoFilter: 'waiting',
   weekOffset: 0,
-  checkup: null, // 주간 점검 진행 상태
+  checkup: null, // 식단 계획 진행 상태
   shopWeek: null,
 };
 
 const today = () => M.toISODate(new Date());
+
+// 레시피 사진·영상을 확인한다(열리는 것만 남김). 영상 단계 구간은 Gemini 만.
+function checkRecipeMedia(recipe, st = store.get(), extra = {}) {
+  return MEDIA.checkMedia(recipe, {
+    checkImage: MEDIA.browserImageCheck,
+    videoTitle: AI.youtubeTitle,
+    stepTimes: st.settings.videoSteps === false ? null : (r) => AI.videoStepTimesAI(st.settings, r),
+    ...extra,
+  });
+}
+
+// 식단 계획의 AI 일(초안 → 레시피)은 화면과 따로 돈다. 다른 화면·다른 앱을 써도 되고, 끝나면 알린다.
+const planner = createPlanner({
+  getState: () => store.get(),
+  ai: {
+    draft: (st, target, keys, memoIds) => AI.draftWeekAI(st, target, keys, memoIds, today()),
+    recipe: (st, dish, servings) => AI.dishRecipeAI(st, dish, servings, today()),
+    stepTimes: (st, r) => (st.settings.videoSteps === false ? null : AI.videoStepTimesAI(st.settings, r)),
+  },
+  media: (r, opts) => checkRecipeMedia(r, store.get(), opts.stepTimes === null ? { stepTimes: null } : {}),
+  notify: planDone,
+  keepAlive: (on, text) => NATIVE.keepAlive(on, text),
+  isAIError: (e) => e instanceof AI.AIError,
+});
 
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -85,7 +111,8 @@ const VIEWS = [
   { key: 'plan', label: '식단표', render: renderPlan, tab: true },
   { key: 'shop', label: '장보기', render: renderShop, tab: true },
   { key: 'memo', label: '메모', render: renderMemo, tab: true },
-  { key: 'checkup', label: '주간 점검', render: renderCheckup },
+  { key: 'checkup', label: '식단 계획', render: renderCheckup },
+  { key: 'recipes', label: '레시피 보관함', render: renderRecipes },
   { key: 'settings', label: '설정', render: renderSettings },
 ];
 
@@ -164,7 +191,7 @@ function applyTheme(theme) {
 function render() {
   const view = currentView();
   const s = store.get();
-  // 끝낸 점검에 다시 들어오면 처음부터
+  // 끝낸 식단 계획에 다시 들어오면 처음부터
   if (view.key === 'checkup' && ui.lastView !== 'checkup' && ui.checkup?.step === 5) ui.checkup = null;
   ui.lastView = view.key;
   applyTheme(s.settings.theme);
@@ -179,6 +206,9 @@ function render() {
       <a href="#/${v.key}" class="${v.key === view.key ? 'on' : ''}" aria-label="${v.label}">${icon(v.key)}<span>${v.label}</span></a>`).join('')}
     </nav>`;
   bind[view.key]?.(s);
+  paintBanner();
+  const job = planner.get();
+  if (view.key === 'checkup' && job && job.status !== 'running' && !job.seen && ui.checkup?.step === 4) setTimeout(() => planner.markSeen(), 0);
   const sb = $('#sync-btn');
   if (sb) sb.onclick = () => syncNow({ interactive: true });
 }
@@ -235,6 +265,7 @@ function renderHome(s) {
   const soonPlan = D.useSoonPlan(s, t);
   const unrated = D.unratedDishes(s, t);
   const shop = D.shoppingSummary(s, t);
+  const savedCount = K.savedRecipes(s).length;
   const memos = D.newMemos(s);
 
   const dayKey = M.dayKeyOf(t);
@@ -290,7 +321,7 @@ function renderHome(s) {
       <div class="card-head"><h2>어땠어요?</h2><small class="muted">다음 식단에 반영해요</small></div>
       <ul class="rate-list">${unrated.slice(0, 3).map((x) => `<li><span><small class="muted">${x.day.label} ${x.meal.label}</small> ${esc(x.dish.name)}</span>
         <span class="row"><button type="button" class="chip" data-rate="${x.start}|${x.key}|${x.dish.id}|good">좋았어요</button><button type="button" class="chip" data-rate="${x.start}|${x.key}|${x.dish.id}|bad">별로</button></span></li>`).join('')}</ul>
-      ${unrated.length > 3 ? `<p class="muted small">${unrated.length - 3}개 더 있어요. 주간 점검에서 한꺼번에 할 수 있어요.</p>` : ''}
+      ${unrated.length > 3 ? `<p class="muted small">${unrated.length - 3}개 더 있어요. 식단 계획에서 한꺼번에 할 수 있어요.</p>` : ''}
     </section>` : ''}
     <section class="card">
       <div class="card-head"><h2>먼저 쓸 재료</h2><a href="#/fridge" class="link">냉장고</a></div>
@@ -312,12 +343,16 @@ function renderHome(s) {
       <ul class="memo-mini">${memos.map((m) => `<li>${m.youtubeId ? icon('play', 'tiny') : ''}${esc(m.dish || m.title)}</li>`).join('')}</ul>
       ${waiting.length > memos.length ? `<p class="muted small">모두 ${waiting.length}개가 기다리고 있어요.</p>` : ''}
     </section>` : ''}
+    ${savedCount ? `<section class="card">
+      <div class="card-head"><h2>레시피 보관함</h2><a href="#/recipes" class="link">열기</a></div>
+      <p class="muted small">만들어 본 레시피 ${savedCount}개가 있어요. 다시 식단에 넣을 수 있어요.</p>
+    </section>` : ''}
     <section class="card checkup">
-      <h2>주간 점검</h2>
-      <p>${done ? `${M.weekLabel(target)} 식단은 점검을 마쳤어요.` : checkupDays === 0 ? '오늘이 점검일이에요.' : `다음 점검은 ${M.formatMonthDay(checkup)}(${M.DAYS.find((d) => d.key === s.settings.checkupDay).label}), ${checkupDays}일 뒤예요.`}
+      <h2>식단 계획</h2>
+      <p>${done ? `${M.weekLabel(target)} 식단은 계획을 마쳤어요.` : checkupDays === 0 ? '오늘이 식단 계획하는 날이에요.' : `다음 식단 계획은 ${M.formatMonthDay(checkup)}(${M.DAYS.find((d) => d.key === s.settings.checkupDay).label}), ${checkupDays}일 뒤예요.`}
       메모함에 고를 메뉴가 ${waiting.length}개 있어요.</p>
       <p class="muted small">지난주 돌아보기, 냉장고 확인, 요리할 칸과 메모 고르기를 하면 AI가 ${M.weekLabel(target)} 식단 초안과 장보기 목록을 만들어요.</p>
-      <div class="row"><a class="btn" href="#/checkup">${done ? '다시 점검하기' : '점검 시작'}</a><a class="btn ghost" href="#/plan">식단표</a></div>
+      <div class="row"><a class="btn" href="#/checkup">${done ? '다시 계획하기' : '계획 시작'}</a><a class="btn ghost" href="#/plan">식단표</a></div>
     </section>`;
 }
 
@@ -604,6 +639,7 @@ function renderPlan(s) {
       ${ui.weekOffset !== 0 ? '<button class="btn ghost" id="wk-now">이번 주로</button>' : ''}
       <button type="button" class="btn ghost" id="batch-open">${icon('timer')}반찬 몰아 만들기</button>
       <button type="button" class="btn ghost" id="helios-open">${icon('send')}하루판으로 보내기</button>
+      <a class="btn ghost" href="#/recipes">${icon('memo')}레시피 보관함</a>
     </div>`;
 }
 
@@ -857,6 +893,68 @@ function cookAndReport(start, key, dishId, servings) {
   return parts.join(' ');
 }
 
+// 대표 사진(출처 사진 또는 유튜브 썸네일). 다른 사이트 사진은 주소로만 보여 주고 출처를 적는다.
+function coverHtml(recipe) {
+  const c = MEDIA.coverOf(recipe);
+  if (!c) return '';
+  const v = recipe.video;
+  if (c.video) {
+    return `<a class="cover video" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(c.src)}" onerror="this.parentNode.remove()">${icon('play', 'play')}<span>${esc(v.title || '유튜브 영상')}</span></a>`;
+  }
+  return `<figure class="cover"><img loading="lazy" referrerpolicy="no-referrer" alt="${esc(recipe.name)} 완성 사진" src="${esc(c.src)}" onerror="this.closest('figure').remove()">
+    <figcaption>사진 출처: ${c.page ? `<a href="${esc(c.page)}" target="_blank" rel="noopener noreferrer">${esc(c.credit)}</a>` : esc(c.credit)}</figcaption></figure>
+    ${v ? `<a class="video-row" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(MEDIA.youtubeThumb(v.id, 'mqdefault'))}" onerror="this.remove()">${icon('play', 'tiny')}<span>${esc(v.title || '유튜브 영상')}</span></a>` : ''}`;
+}
+
+// 한 단계의 사진과 영상 구간 버튼
+function stepMediaHtml(recipe, i) {
+  const img = recipe.stepImages?.[i];
+  const t = recipe.stepTimes?.[i];
+  const v = recipe.video;
+  return `${img ? `<img class="step-img" loading="lazy" referrerpolicy="no-referrer" alt="${i + 1}단계 사진" src="${esc(img)}" onerror="this.remove()">` : ''}
+    ${v && Number.isFinite(t) ? `<button type="button" class="chip vid" data-vid="${esc(v.id)}" data-t="${t}">${icon('play', 'tiny')}영상 ${MEDIA.formatTime(t)}부터</button><div class="vid-box"></div>` : ''}`;
+}
+
+function stepsHtml(recipe) {
+  const credit = recipe.stepImages?.some(Boolean) ? MEDIA.hostOf(recipe.imagePage || recipe.stepImages.find(Boolean)) : '';
+  return `<h3>만드는 순서</h3><ol class="steps">${recipe.steps.map((x, i) => `<li><p>${esc(x)}</p>${stepMediaHtml(recipe, i)}</li>`).join('')}</ol>
+    ${credit ? `<p class="muted small">단계 사진 출처: ${esc(credit)}</p>` : ''}
+    ${recipe.video && !recipe.stepTimes?.some((t) => Number.isFinite(t)) ? `<p class="small"><a href="${esc(recipe.video.url)}" target="_blank" rel="noopener noreferrer">${icon('play', 'tiny')}영상으로 따라 하기</a></p>` : ''}`;
+}
+
+// 레시피 창 아래쪽(대체 재료·순서·요령·출처)
+function recipeDetailHtml(recipe) {
+  const sources = recipeSources(recipe);
+  return `${recipe?.substitutes?.length ? `<h3>없으면 이걸로</h3><ul class="plain">${recipe.substitutes.map((x) => `<li>${esc(x.missing)} 대신 ${esc(x.use)}</li>`).join('')}</ul>` : ''}
+    ${recipe ? stepsHtml(recipe) : ''}
+    ${recipe?.tips?.length ? `<h3>요령</h3><ul class="plain">${recipe.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+    ${sources.length ? `<h3>${recipe?.web ? '찾은 곳' : '원래 링크'}</h3><ul class="plain sources">${sources.map((x) => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.title || x.url)}</a></li>`).join('')}</ul>` : ''}
+    ${recipe?.searchHtml ? `<iframe class="search-chips" title="구글 검색 추천" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="${esc(`<base target="_blank">${recipe.searchHtml}`)}"></iframe>` : ''}
+    ${recipe ? `<p class="muted small">${recipe.web ? '웹에서 찾은 레시피를 AI가 인분에 맞게 정리했어요. 출처와 다를 수 있으니 간과 익힘은 맛보며 맞춰 주세요.' : recipe.fellBack ? '웹 검색이 안 돼서 AI가 직접 쓴 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.' : 'AI가 만든 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.'}</p>` : ''}`;
+}
+
+// 단계 영상 버튼: 그 자리에서 그 구간부터 재생(다시 누르면 닫기)
+function bindVideos(root) {
+  root.querySelectorAll('[data-vid]').forEach((b) => {
+    b.onclick = () => {
+      const box = b.nextElementSibling;
+      if (!box) return;
+      const open = Boolean(box.innerHTML);
+      root.querySelectorAll('.vid-box').forEach((x) => { x.innerHTML = ''; });
+      if (open) return;
+      const t = Number(b.dataset.t) || 0;
+      box.innerHTML = `<iframe src="${esc(MEDIA.embedUrl(b.dataset.vid, t))}" title="요리 영상" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
+        <a class="small" href="${esc(MEDIA.watchUrl(b.dataset.vid, t))}" target="_blank" rel="noopener noreferrer">유튜브에서 열기</a>`;
+    };
+  });
+}
+
+// 레시피를 다시 찾을 때 보관함 표시·만든 횟수는 그대로 둔다(같은 레시피를 쓰는 다른 끼니도 같이 바뀜)
+function keepRecipeIdentity(made, old) {
+  if (!old) return made;
+  return { ...made, id: old.id, createdAt: old.createdAt, ...(old.saved ? { saved: true } : {}), ...(old.cookedCount ? { cookedCount: old.cookedCount, lastCookedAt: old.lastCookedAt } : {}) };
+}
+
 function openRecipe(start, key, dishId, opts = {}) {
   const t = today();
   let s = store.get();
@@ -880,27 +978,23 @@ function openRecipe(start, key, dishId, opts = {}) {
     : K.markHave(s, K.dishIngredients(s, cur, servings), t);
   const need = list.filter((i) => i.have === 'no' || i.have === 'some').length;
   const nutri = dishNutri(s, cur, servings);
-  const sources = recipeSources(recipe);
   const web = s.settings.webRecipe !== false;
   const genLabel = web ? (recipe ? '웹에서 다시 찾기' : '웹에서 레시피 찾기') : (recipe ? '레시피 다시 만들기' : 'AI 레시피 만들기');
   openDialog(`
     <h2>${esc(cur.name)} <small>${slotName(key)}</small></h2>
     ${opts.notice ? `<p class="notice">${esc(opts.notice)}</p>` : ''}
+    ${recipe ? coverHtml(recipe) : ''}
     <div class="row between">
       <div class="stepper"><button type="button" class="icon-btn" data-srv="-1" aria-label="한 인분 줄이기">−</button><b>${servings}인분</b><button type="button" class="icon-btn" data-srv="1" aria-label="한 인분 늘리기">+</button></div>
       <span class="muted small">${recipe?.minutes || cur.minutes ? `${recipe?.minutes || cur.minutes}분` : ''}</span>
+      ${recipe ? `<button type="button" class="chip ${recipe.saved ? 'on' : ''}" data-act="keep">${recipe.saved ? '★ 보관함에 있음' : '☆ 보관함에 저장'}</button>` : ''}
     </div>
     ${nutri?.kcal ? `<p class="small nutri">1인분 ${esc(N.formatNutrition(nutri))} <small class="muted">${nutri.source === 'ai' ? 'AI 대략치' : '재료로 어림한 값'}${nutri.unknown?.length ? `, ${esc(nutri.unknown.slice(0, 3).join(', '))} 빼고` : ''}</small></p>` : ''}
     ${cur.prepped ? `<p class="muted small">${M.formatMonthDay(cur.prepped)}에 미리 만들어 둔 반찬이에요.</p>` : ''}
     ${list.length ? `<h3>재료 ${need ? `<small class="muted">${need}개는 사야 해요</small>` : ''}</h3>
     <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>`
     : `<p class="muted">아직 재료를 몰라요. ${web ? '웹에서 레시피를 찾으면' : '레시피를 만들면'} 재료와 순서가 나와요.</p>`}
-    ${recipe?.substitutes?.length ? `<h3>없으면 이걸로</h3><ul class="plain">${recipe.substitutes.map((x) => `<li>${esc(x.missing)} 대신 ${esc(x.use)}</li>`).join('')}</ul>` : ''}
-    ${recipe ? `<h3>만드는 순서</h3><ol class="steps">${recipe.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
-    ${recipe?.tips?.length ? `<h3>요령</h3><ul class="plain">${recipe.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
-    ${sources.length ? `<h3>${recipe?.web ? '찾은 곳' : '원래 링크'}</h3><ul class="plain sources">${sources.map((x) => `<li><a href="${esc(x.url)}" target="_blank" rel="noopener noreferrer">${esc(x.title || x.url)}</a></li>`).join('')}</ul>` : ''}
-    ${recipe?.searchHtml ? `<iframe class="search-chips" title="구글 검색 추천" sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="${esc(`<base target="_blank">${recipe.searchHtml}`)}"></iframe>` : ''}
-    ${recipe ? `<p class="muted small">${recipe.web ? '웹에서 찾은 레시피를 AI가 인분에 맞게 정리했어요. 출처와 다를 수 있으니 간과 익힘은 맛보며 맞춰 주세요.' : recipe.fellBack ? '웹 검색이 안 돼서 AI가 직접 쓴 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.' : 'AI가 만든 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.'}</p>` : ''}
+    ${recipeDetailHtml(recipe)}
     ${cur.cookedAt ? `<div class="rate"><span>${M.formatMonthDay(cur.cookedAt)}에 만들었어요. 어땠어요?</span>
       <div class="row"><button type="button" class="chip ${cur.rating === 'good' ? 'on' : ''}" data-rate="good">좋았어요</button><button type="button" class="chip ${cur.rating === 'bad' ? 'on' : ''}" data-rate="bad">별로였어요</button></div></div>
       ${cur.leftAdded ? '<p class="muted small">남은 음식으로 적어 두었어요. 홈에서 다음 끼니에 넣을 수 있어요.</p>' : `<div class="row leftover-box"><label>남은 양<input name="left" type="number" min="0.5" max="20" step="0.5" value="1"></label><span>인분</span>
@@ -916,6 +1010,11 @@ function openRecipe(start, key, dishId, opts = {}) {
     form.querySelectorAll('[data-srv]').forEach((b) => {
       b.onclick = () => openRecipe(start, key, dishId, { servings: Math.max(1, servings + Number(b.dataset.srv)) });
     });
+    bindVideos(form);
+    form.querySelector('[data-act="keep"]')?.addEventListener('click', () => {
+      store.update((st) => K.setRecipeSaved(st, recipe.id, !recipe.saved));
+      openRecipe(start, key, dishId, { servings: opts.servings, notice: recipe.saved ? '보관함에서 뺐어요.' : '레시피 보관함에 넣었어요.' });
+    });
     form.querySelectorAll('[data-rate]').forEach((b) => {
       b.onclick = () => {
         store.update((st) => K.rateDish(st, start, key, dishId, b.dataset.rate));
@@ -925,13 +1024,13 @@ function openRecipe(start, key, dishId, opts = {}) {
     form.querySelector('[data-act="gen"]').onclick = async (e) => {
       const made = await runAI(e.currentTarget, async () => {
         const st = store.get();
-        if (st.settings.webRecipe === false) return AI.recipeAI(st, cur, servings, today());
         const memo = cur.memoId ? st.memos.find((m) => m.id === cur.memoId) : null;
         const videoTitle = memo?.youtubeId ? memo.videoTitle || (await AI.youtubeTitle(memo.links[0])) : '';
-        return AI.webRecipeAI(st, cur, servings, today(), undefined, { videoTitle });
+        const r = await AI.dishRecipeAI(st, cur, servings, today(), undefined, { videoTitle });
+        return checkRecipeMedia(r, st);
       });
       if (!made) return;
-      store.update((st) => K.attachRecipe(st, start, key, dishId, made).state);
+      store.update((st) => K.attachRecipe(st, start, key, dishId, keepRecipeIdentity(made, recipe)).state);
       openRecipe(start, key, dishId, { servings: opts.servings, notice: made.fellBack ? '웹 검색이 안 돼서 AI가 직접 쓴 레시피로 보여 드려요.' : '' });
     };
     form.querySelector('[data-act="cookmode"]')?.addEventListener('click', () => openCookMode(start, key, dishId, servings, 0));
@@ -1083,6 +1182,7 @@ function openCookMode(start, key, dishId, servings, step = 0) {
       <div class="row between"><b>${esc(dish.name)} <small class="muted">${servings}인분</small></b><span class="muted">${i + 1} / ${steps.length}</span></div>
       <div class="bar"><i style="width:${Math.round(((i + 1) / steps.length) * 100)}%"></i></div>
       <p class="cook-step">${esc(steps[i])}</p>
+      <div class="cook-media">${stepMediaHtml(recipe, i)}</div>
       ${timers.length ? `<div class="row wrap">${timers.map((tm) => `<button type="button" class="btn ghost" data-timer="${tm.seconds}" data-label="${esc(tm.label)}">${icon('timer')}${esc(tm.label)} 재기</button>`).join('')}</div>` : ''}
       <div id="cook-timers" class="cook-timers"></div>
       <details><summary>재료 보기</summary><ul class="ing-list">${ings.map((x) => `<li><span>${esc(x.name)}</span><small>${esc(M.formatQty(x))}</small></li>`).join('')}</ul></details>
@@ -1096,6 +1196,7 @@ function openCookMode(start, key, dishId, servings, step = 0) {
       <p class="muted small center">요리하는 동안 화면이 꺼지지 않게 해 둘게요. 타이머는 단계를 넘겨도 계속 돌아가요.</p>
     </div>`, (form) => {
     form.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => openCookMode(start, key, dishId, servings, Number(b.dataset.go)); });
+    bindVideos(form);
     form.querySelectorAll('[data-timer]').forEach((b) => { b.onclick = () => startTimer(Number(b.dataset.timer), b.dataset.label, dish.name); });
     form.querySelector('[data-act="done"]')?.addEventListener('click', () => {
       keepAwake(false);
@@ -1361,11 +1462,11 @@ bind.shop = (s) => {
   });
 };
 
-// ---------- 주간 점검 ----------
+// ---------- 식단 계획 ----------
 
-const CHECKUP_STEPS = ['지난주 돌아보기', '냉장고 확인', '요리할 칸', '먹고 싶은 메뉴', 'AI 식단 초안', '끝'];
+const CHECKUP_STEPS = ['지난주 돌아보기', '냉장고 확인', '요리할 칸', '먹고 싶은 메뉴', 'AI 식단 짜기', '끝'];
 
-// 점검하는 주가 이번 주면 이미 지난 날은 고르지 않는다.
+// 계획하는 주가 이번 주면 이미 지난 날은 고르지 않는다.
 function pastDays(target) {
   const t = today();
   return M.DAYS.filter((d, i) => M.addDays(target, i) < t).map((d) => d.key);
@@ -1376,9 +1477,51 @@ function checkupState(s) {
   if (!ui.checkup || ui.checkup.target !== target) {
     const past = pastDays(target);
     const keys = K.cookKeys(s, target).filter((k) => !past.some((d) => k.startsWith(d + '-')));
-    ui.checkup = { step: 0, target, keys, memoIds: [], carry: [], carried: false, draft: null };
+    ui.checkup = { step: 0, target, keys, memoIds: [], carry: [], carried: false };
+    // AI 가 짜고 있거나 다 짠 식단이 있으면 그 단계로 바로
+    const job = planner.get();
+    if (job && job.target === target) ui.checkup = { ...ui.checkup, step: 4, keys: [...job.keys], memoIds: [...job.memoIds], carried: true };
   }
   return ui.checkup;
+}
+
+// 식단 계획 마지막 단계: AI 가 화면과 따로 식단·레시피를 짠다
+function renderPlanJob(s, c) {
+  const job = planner.get();
+  const mine = job && job.target === c.target;
+  const changed = mine && !sameKeys(job.keys, c.keys);
+  if (!AI.hasKey(s.settings) && !(mine && job.status === 'done')) {
+    return `<p>AI 키가 없어서 식단을 짤 수 없어요. <a href="#/settings">설정</a>에서 키를 넣으면 돼요.</p>
+      <p class="muted small">지금은 고른 칸만 식단표에 표시하고 메뉴는 직접 적을 수 있어요.</p>
+      <div class="row"><button type="button" class="btn" id="ck-manual">칸만 정하고 끝내기</button></div>`;
+  }
+  const intro = `<p>요리할 칸 ${c.keys.length}개, 꼭 넣을 메뉴 ${c.memoIds.length}개로 식단을 짜고, 메뉴마다 ${s.settings.webRecipe === false ? '레시피' : '웹·유튜브에서 레시피와 사진·영상'}도 찾아 둬요. 냉장고에서 기한이 가까운 재료를 먼저 쓰고, 재료를 여러 끼니에 나눠 쓰게 해요.</p>
+    <p class="muted small">몇 분 걸려요. 다른 화면을 보거나 다른 앱을 써도 되고, 다 짜지면 알림으로 알려 드려요.</p>`;
+  if (!mine || (changed && job.status !== 'running')) {
+    return `${changed ? '<p class="notice">요리할 칸이나 메뉴를 바꿨어요. 다시 짜 주세요.</p>' : ''}${intro}
+      <div class="row center"><button type="button" class="btn big" id="ck-draft">${icon('spark')}AI로 식단 짜기</button></div>`;
+  }
+  const total = job.recipeTotal || 0;
+  const done = Object.keys(job.recipes || {}).length + (job.failed || []).length;
+  const draftList = job.draft ? `${job.draft.note ? `<p class="notice">${esc(job.draft.note)}</p>` : ''}
+    <ul class="draft">${job.draft.slots.map((x) => `<li><small class="muted">${slotName(x.slot)}</small>
+      <div>${x.dishes.map((d) => { const r = job.recipes?.[K.normName(d.name)]; const cv = r && MEDIA.coverOf(r); return `<span class="dish-chip">${cv ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(cv.src)}" onerror="this.remove()">` : ''}${esc(d.name)}${d.role ? ` <small>${K.ROLES[d.role]}</small>` : ''}${d.minutes ? ` <small>${d.minutes}분</small>` : ''}${d.memoId ? ' <small>메모</small>' : ''}${r ? ` <small class="ok">레시피${r.video ? '·영상' : ''}</small>` : ''}</span>`; }).join('')}</div></li>`).join('')}</ul>` : '';
+  if (job.status === 'running') {
+    return `<div class="plan-progress"><span class="spin" aria-hidden="true"></span><div><b>${esc(progressText(job))}</b>
+        <small class="muted">다른 화면이나 다른 앱을 써도 계속 짜요. 다 되면 알려 드릴게요.</small></div></div>
+      ${job.draft && total ? `<div class="bar plan-bar"><i style="width:${Math.round((done / total) * 100)}%"></i></div>` : ''}
+      ${draftList}
+      <div class="row center"><button type="button" class="btn ghost" id="ck-stop">멈추기</button></div>`;
+  }
+  if (job.status === 'error') {
+    return `<p class="notice warn">${esc(job.error || '식단을 짜지 못했어요.')}</p>
+      <div class="row center"><button type="button" class="btn" id="ck-draft">${icon('spark')}다시 짜기</button></div>`;
+  }
+  const failed = job.failed || [];
+  return `${draftList}
+    ${failed.length ? `<p class="muted small">레시피를 못 찾은 메뉴: ${esc(failed.join(', '))}. 식단표에서 그 칸을 눌러 다시 찾을 수 있어요.${job.warning ? ` (${esc(job.warning)})` : ''}</p>` : ''}
+    <p class="muted small">넣으면 고른 칸에 있던 메뉴는 고정한 것만 남고 바뀌어요. 찾은 레시피도 같이 들어가요. 넣은 뒤에도 칸마다 고정하거나 다른 메뉴로 바꿀 수 있어요.</p>
+    <div class="row center"><button type="button" class="btn ghost" id="ck-draft">${icon('spark')}다시 짜기</button><button type="button" class="btn" id="ck-apply">식단표에 넣기</button></div>`;
 }
 
 function renderCheckup(s) {
@@ -1414,20 +1557,7 @@ function renderCheckup(s) {
       ${waiting.length ? `<ul class="plain picks">${waiting.map((m) => `<li><label class="check"><input type="checkbox" data-pick="${m.id}" ${c.memoIds.includes(m.id) ? 'checked' : ''}> ${esc(m.dish || m.title)}${m.carried ? ' <small class="muted">지난주에서 넘어옴</small>' : ''}</label></li>`).join('')}</ul>`
         : '<p class="muted">메모함에 기다리는 메뉴가 없어요.</p>'}`;
   } else if (c.step === 4) {
-    if (!AI.hasKey(s.settings)) {
-      body = `<p>AI 키가 없어서 식단 초안은 만들 수 없어요. <a href="#/settings">설정</a>에서 키를 넣으면 돼요.</p>
-        <p class="muted small">지금은 고른 칸만 식단표에 표시하고 메뉴는 직접 적을 수 있어요.</p>
-        <div class="row"><button type="button" class="btn" id="ck-manual">칸만 정하고 끝내기</button></div>`;
-    } else if (!c.draft) {
-      body = `<p>요리할 칸 ${c.keys.length}개, 꼭 넣을 메뉴 ${c.memoIds.length}개로 식단 초안을 짜요. 냉장고에서 기한이 가까운 재료를 먼저 쓰고, 재료를 여러 끼니에 나눠 쓰게 해요.</p>
-        <div class="row center"><button type="button" class="btn big" id="ck-draft">${icon('spark')}AI로 식단 짜기</button></div>`;
-    } else {
-      body = `${c.draft.note ? `<p class="notice">${esc(c.draft.note)}</p>` : ''}
-        <ul class="draft">${c.draft.slots.map((x) => `<li><small class="muted">${slotName(x.slot)}</small>
-          <div>${x.dishes.map((d) => `<span class="dish-chip">${esc(d.name)}${d.role ? ` <small>${K.ROLES[d.role]}</small>` : ''}${d.minutes ? ` <small>${d.minutes}분</small>` : ''}${d.memoId ? ' <small>메모</small>' : ''}</span>`).join('')}</div></li>`).join('')}</ul>
-        <p class="muted small">넣으면 고른 칸에 있던 메뉴는 고정한 것만 남고 바뀌어요. 넣은 뒤에도 칸마다 고정하거나 다른 메뉴로 바꿀 수 있어요.</p>
-        <div class="row center"><button type="button" class="btn ghost" id="ck-draft">${icon('spark')}다시 짜기</button><button type="button" class="btn" id="ck-apply">식단표에 넣기</button></div>`;
-    }
+    body = renderPlanJob(s, c);
   } else {
     const left = s.shopping && s.shopping.week === c.target ? s.shopping.items.length : 0;
     body = `<p class="notice">${M.weekLabel(c.target)} 식단을 식단표에 넣었어요.${left ? ` 장볼 것이 ${left}개예요.` : ''}</p>
@@ -1468,19 +1598,24 @@ bind.checkup = (s) => {
   document.querySelectorAll('[data-slot]').forEach((cb) => {
     cb.onchange = () => {
       c.keys = cb.checked ? [...c.keys, cb.dataset.slot] : c.keys.filter((k) => k !== cb.dataset.slot);
-      c.draft = null;
       render();
     };
   });
   document.querySelectorAll('[data-pick]').forEach((cb) => {
-    cb.onchange = () => { c.memoIds = cb.checked ? [...c.memoIds, cb.dataset.pick] : c.memoIds.filter((k) => k !== cb.dataset.pick); c.draft = null; };
+    cb.onchange = () => { c.memoIds = cb.checked ? [...c.memoIds, cb.dataset.pick] : c.memoIds.filter((k) => k !== cb.dataset.pick); };
   });
-  $('#ck-draft')?.addEventListener('click', async (e) => {
+  $('#ck-draft')?.addEventListener('click', () => {
+    if (!aiReady()) return needKey();
     const order = M.DAYS.flatMap((d) => M.MEALS.map((m) => M.slotKey(d.key, m.key)));
     const keys = [...c.keys].sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    const draft = await runAI(e.currentTarget, () => AI.draftWeekAI(M.ensureWeek(store.get(), c.target), c.target, keys, c.memoIds, today()));
-    if (!draft) return;
-    c.draft = draft;
+    // 다 짜지면 알림으로 알리려고 처음 한 번 허락을 묻는다(거절해도 짜기는 한다)
+    askNotify().catch(() => {});
+    planner.start({ target: c.target, keys, memoIds: c.memoIds });
+    render();
+  });
+  $('#ck-stop')?.addEventListener('click', () => {
+    planner.cancel();
+    toast('식단 짜기를 멈췄어요.');
     render();
   });
   const finish = (withDraft) => {
@@ -1489,11 +1624,16 @@ bind.checkup = (s) => {
       const past = pastDays(c.target);
       const keep = K.cookKeys(n, c.target).filter((k) => past.some((d) => k.startsWith(d + '-')));
       n = K.setCookSlots(n, c.target, [...keep, ...c.keys]);
-      if (withDraft) n = K.applyDraft(n, c.target, c.draft, c.keys);
+      const job = planner.get();
+      if (withDraft && job?.draft) {
+        n = K.applyDraft(n, c.target, job.draft, c.keys);
+        n = K.attachPlannedRecipes(n, c.target, c.keys, job.recipes || {});
+      }
       n = K.refreshShopping(n, c.target, today());
       return { ...n, settings: { ...n.settings, lastCheckup: c.target } };
     });
     ui.shopWeek = c.target;
+    if (withDraft) planner.clear();
     go(5);
   };
   $('#ck-apply')?.addEventListener('click', () => finish(true));
@@ -1503,6 +1643,143 @@ bind.checkup = (s) => {
     location.hash = '#/plan';
   });
 };
+
+// ---------- 레시피 보관함 ----------
+
+function renderRecipes(s) {
+  const list = K.savedRecipes(s);
+  const meta = (r) => [r.minutes ? `${r.minutes}분` : '', r.cookedCount ? `${r.cookedCount}번 만듦` : '', r.video ? '영상' : ''].filter(Boolean).join(' · ');
+  return `
+    <section class="card">
+      <p class="muted small">요리 완료한 레시피가 여기 모여요. 레시피 창의 '☆ 보관함에 저장'으로 넣을 수도 있어요. 식단을 계획할 때 AI가 보관함 요리를 가끔 다시 넣어요.</p>
+      ${list.length ? '<input id="rcp-q" type="search" placeholder="요리나 재료 이름으로 찾기" autocomplete="off">' : ''}
+    </section>
+    ${list.length ? `<ul class="rcp-grid">${list.map((r) => {
+      const c = MEDIA.coverOf(r);
+      const text = [r.name, ...(r.ingredients || []).map((i) => i.name)].join(' ').toLowerCase();
+      return `<li data-text="${esc(text)}"><button type="button" class="rcp-card" data-open="${esc(r.id)}">
+        ${c ? `<img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(c.src)}" onerror="this.remove()">` : `<span class="rcp-ph">${icon('plan')}</span>`}
+        <b>${esc(r.name)}</b><small>${esc(meta(r))}</small></button></li>`;
+    }).join('')}</ul>` : '<p class="muted center">아직 보관한 레시피가 없어요. 식단표에서 요리를 마치면 그 레시피가 여기에 모여요.</p>'}`;
+}
+
+bind.recipes = () => {
+  const q = $('#rcp-q');
+  if (q) {
+    q.oninput = () => {
+      const v = q.value.trim().toLowerCase();
+      document.querySelectorAll('.rcp-grid li').forEach((li) => { li.hidden = Boolean(v) && !li.dataset.text.includes(v); });
+    };
+  }
+  document.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => openSavedRecipe(b.dataset.open); });
+};
+
+function openSavedRecipe(id, opts = {}) {
+  const s = store.get();
+  const r = s.recipes?.[id];
+  if (!r) return;
+  const servings = opts.servings || r.servings || s.settings.people;
+  const list = K.markHave(s, r.ingredients.map((i) => ({ ...i, qty: i.qty == null ? null : Math.round((i.qty * servings) / (r.servings || servings) * 100) / 100 })), today());
+  openDialog(`
+    <h2>${esc(r.name)} <small>${r.cookedCount ? `${r.cookedCount}번 만듦` : '보관함'}</small></h2>
+    ${opts.notice ? `<p class="notice">${esc(opts.notice)}</p>` : ''}
+    ${coverHtml(r)}
+    <div class="row between">
+      <div class="stepper"><button type="button" class="icon-btn" data-srv="-1" aria-label="한 인분 줄이기">−</button><b>${servings}인분</b><button type="button" class="icon-btn" data-srv="1" aria-label="한 인분 늘리기">+</button></div>
+      <span class="muted small">${r.minutes ? `${r.minutes}분` : ''}</span>
+    </div>
+    <h3>재료</h3>
+    <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>
+    ${recipeDetailHtml(r)}
+    <div class="row end wrap">
+      <button value="cancel" class="btn ghost">닫기</button>
+      <button type="button" class="btn ghost" data-act="unsave">보관함에서 빼기</button>
+      <button type="button" class="btn" data-act="plan">식단에 넣기</button>
+    </div>`, (form, close) => {
+    form.querySelectorAll('[data-srv]').forEach((b) => {
+      b.onclick = () => openSavedRecipe(id, { servings: Math.max(1, servings + Number(b.dataset.srv)) });
+    });
+    bindVideos(form);
+    form.querySelector('[data-act="unsave"]').onclick = () => {
+      store.update((st) => K.setRecipeSaved(st, id, false));
+      close();
+      toast('보관함에서 뺐어요. 식단표에 넣은 요리의 레시피는 그대로 있어요.');
+    };
+    form.querySelector('[data-act="plan"]').onclick = () => planRecipe(id);
+  });
+}
+
+function planRecipe(id) {
+  const s = store.get();
+  const r = s.recipes[id];
+  const thisWeek = M.weekStart(today());
+  const weeks = [thisWeek, M.addDays(thisWeek, 7)];
+  const meals = M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key));
+  const pick = D.suggestSlot(s, today());
+  openDialog(`
+    <h2>식단에 넣기 <small>${esc(r.name)}</small></h2>
+    <label>주<select name="week">${weeks.map((w, i) => `<option value="${w}" ${w === pick.week ? 'selected' : ''}>${i ? '다음 주' : '이번 주'} (${M.weekLabel(w)})</option>`).join('')}</select></label>
+    <div class="grid2">
+      <label>요일<select name="day">${M.DAYS.map((d) => `<option value="${d.key}" ${d.key === pick.day ? 'selected' : ''}>${d.label}</option>`).join('')}</select></label>
+      <label>끼니<select name="meal">${meals.map((m) => `<option value="${m.key}" ${m.key === pick.meal ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+    </div>
+    <p class="muted small">오늘부터 비어 있는 요리 칸 중 가장 가까운 칸을 골라 뒀어요. 레시피도 같이 들어가요.</p>
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button><button type="button" class="btn" data-act="save">넣기</button></div>`, (form, close) => {
+    form.querySelector('[data-act="save"]').onclick = () => {
+      const f = new FormData(form);
+      const week = f.get('week');
+      const key = M.slotKey(f.get('day'), f.get('meal'));
+      store.update((st) => {
+        const n = K.addRecipeToSlot(st, week, key, id);
+        return n.shopping && n.shopping.week === week ? K.refreshShopping(n, week, today()) : n;
+      });
+      close();
+      toast(`${slotName(key)}에 넣었어요.`);
+    };
+  });
+}
+
+// ---------- 식단 짜기 알림·배너 ----------
+
+// 다 짰거나 못 짰을 때: 식단 계획 화면을 보고 있으면 화면이 알려 주고, 아니면 알림·안내를 띄운다.
+function planDone(job) {
+  const ok = job.status === 'done';
+  const n = Object.keys(job.recipes || {}).length;
+  const title = ok ? '식단 계획이 다 짜였어요' : '식단을 짜지 못했어요';
+  const body = ok ? `${M.weekLabel(job.target)} 식단${n ? `과 레시피 ${n}개` : ''}를 확인하고 식단표에 넣어 주세요.` : job.error || '다시 해 주세요.';
+  const hidden = Boolean(globalThis.document?.hidden);
+  const watching = !hidden && currentView().key === 'checkup';
+  if (watching) return;
+  if (!hidden) toast(title, 4000);
+  sendNotice({ id: 4001, title, body, url: './#/checkup' });
+}
+
+async function sendNotice(n) {
+  try {
+    if (NATIVE.isNative()) {
+      if ((await NATIVE.notifyPermission(false)) === 'granted') await NATIVE.notifyNow(n);
+      return;
+    }
+    if (globalThis.Notification?.permission !== 'granted') return;
+    const reg = await navigator.serviceWorker?.ready;
+    if (reg?.showNotification) await reg.showNotification(n.title, { body: n.body, tag: `sikdan-${n.id}`, icon: 'icons/icon-192.png', data: { url: n.url } });
+  } catch {
+    // 알림을 못 보내도 화면 위 안내로 보인다
+  }
+}
+
+// 다른 화면에서도 보이는 '식단 짜는 중 / 다 짰어요' 띠
+function paintBanner() {
+  const el = $('#plan-banner');
+  if (!el) return;
+  const job = planner.get();
+  const show = Boolean(job) && currentView().key !== 'checkup' && (job.status === 'running' || !job.seen);
+  el.hidden = !show;
+  el.className = show ? `plan-banner ${job.status}` : 'plan-banner';
+  el.innerHTML = show
+    ? `<a href="#/checkup">${job.status === 'running' ? '<span class="spin" aria-hidden="true"></span>' : icon('spark')}<span>${esc(progressText(job))}</span><b>${job.status === 'running' ? '보기' : '확인'}</b></a>`
+    : '';
+}
 
 // ---------- 설정 ----------
 
@@ -1528,14 +1805,15 @@ function renderSettings(s) {
         <label>주말 한 끼<select name="weekendStyle">${Object.entries(STYLE_LABELS).map(([k, v]) => `<option value="${k}" ${k === st.weekendStyle ? 'selected' : ''}>${v}</option>`).join('')}</select></label>
       </div>
       <div class="grid2">
-        <label>정기점검 요일<select name="checkupDay">${M.DAYS.map((d) => `<option value="${d.key}" ${d.key === st.checkupDay ? 'selected' : ''}>${d.label}요일</option>`).join('')}</select></label>
+        <label>식단 계획 요일<select name="checkupDay">${M.DAYS.map((d) => `<option value="${d.key}" ${d.key === st.checkupDay ? 'selected' : ''}>${d.label}요일</option>`).join('')}</select></label>
         <label>평일 조리 시간 한도(분)<input name="weekdayCookMinutes" type="number" min="5" step="5" value="${st.weekdayCookMinutes}"></label>
       </div>
       <label>싫어하는 재료 <small class="muted">쉼표로 구분</small><input name="dislikes" value="${esc(st.dislikes.join(', '))}"></label>
       <label>늘 있는 양념·상비 재료 <small class="muted">재고에 안 적어도 있다고 봐요</small><textarea name="staples" rows="2">${esc(st.staples.join(', '))}</textarea></label>
       <label>주간 장보기 예산(원) <small class="muted">비우면 쓰지 않아요</small><input name="weeklyBudget" inputmode="numeric" value="${st.weeklyBudget ? st.weeklyBudget.toLocaleString('ko-KR') : ''}" placeholder="예: 100,000"></label>
       <label class="check"><input type="checkbox" name="batchSides" ${st.batchSides ? 'checked' : ''}> 평일 반찬은 주말에 몰아 만들 수 있는 것으로 짜기</label>
-      <label class="check"><input type="checkbox" name="webRecipe" ${st.webRecipe !== false ? 'checked' : ''}> 레시피는 AI가 웹에서 찾아 출처 링크와 함께 보여 주기</label>
+      <label class="check"><input type="checkbox" name="webRecipe" ${st.webRecipe !== false ? 'checked' : ''}> 레시피는 AI가 웹·유튜브에서 찾아 사진·영상·출처 링크와 함께 보여 주기</label>
+      <label class="check"><input type="checkbox" name="videoSteps" ${st.videoSteps !== false ? 'checked' : ''}> 레시피 영상에서 단계마다 몇 분인지도 찾기 <small class="muted">Gemini만, 시간이 조금 더 걸려요</small></label>
 
       <h2>AI</h2>
       <label>AI 회사<select name="aiProvider"><option value="gemini" ${st.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option><option value="claude" ${st.aiProvider === 'claude' ? 'selected' : ''}>Anthropic Claude</option></select></label>
@@ -1545,8 +1823,12 @@ function renderSettings(s) {
       <div class="row"><button type="button" class="btn ghost" id="ai-test">${icon('spark')}AI 연결 시험</button></div>
 
       <h2>알림</h2>
-      <label class="check"><input type="checkbox" name="notify" ${st.notify ? 'checked' : ''}> 하루 한 번 알림 받기 <small class="muted">정기점검 날, 기한이 다가온 재료·남은 음식</small></label>
+      <label class="check"><input type="checkbox" name="notify" ${st.notify ? 'checked' : ''}> 하루 한 번 알림 받기 <small class="muted">식단 계획 날, 기한이 다가온 재료·남은 음식</small></label>
       ${NATIVE.isNative() ? `<label>알림 시각<input type="time" name="notifyTime" value="${esc(st.notifyTime || '09:00')}"></label>` : ''}
+      <label class="check"><input type="checkbox" name="cookRemind" ${st.cookRemind ? 'checked' : ''}> 요리하기 전에 알림 받기 <small class="muted">식단표에 넣은 요리, 끼니 시각보다 먼저</small></label>
+      <label>얼마나 먼저<select name="cookLead">${[15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${Number(st.cookLead ?? 60) === m ? 'selected' : ''}>${m < 60 ? `${m}분` : `${m / 60}시간${m % 60 ? ' 반' : ''}`} 전</option>`).join('')}</select></label>
+      <div class="grid3">${M.MEALS.map((m) => `<label>${m.label} 시각<input type="time" name="meal-${m.key}" value="${esc(st.mealTimes?.[m.key] || globalThis.sikdanMealTimes?.[m.key] || '')}"></label>`).join('')}</div>
+      ${NATIVE.isNative() ? '' : '<p class="muted small">웹에서는 요리 전 알림이 앱(사이트)을 열어 둔 동안만 와요. 정확한 시각 알림은 안드로이드 앱에서 돼요.</p>'}
       <p class="muted small" id="notify-state">${esc(notifyStatus())}</p>
       <div class="row"><button type="button" class="btn ghost" id="notify-test">${icon('bell')}알림 시험</button></div>
 
@@ -1581,7 +1863,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.5 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.6 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -1613,6 +1895,13 @@ bind.settings = () => {
         weeklyBudget: E.parsePrice(f.get('weeklyBudget')) || 0,
         batchSides: f.get('batchSides') === 'on',
         webRecipe: f.get('webRecipe') === 'on',
+        videoSteps: f.get('videoSteps') === 'on',
+        cookRemind: f.get('cookRemind') === 'on',
+        cookLead: Number(f.get('cookLead')) || 60,
+        mealTimes: Object.fromEntries(M.MEALS.map((m) => {
+          const v = String(f.get(`meal-${m.key}`) || '');
+          return [m.key, /^\d{2}:\d{2}$/.test(v) ? v : s.settings.mealTimes?.[m.key] || globalThis.sikdanMealTimes[m.key]];
+        })),
         notify: f.get('notify') === 'on',
         notifyTime: /^\d{2}:\d{2}$/.test(String(f.get('notifyTime') || '')) ? String(f.get('notifyTime')) : s.settings.notifyTime || '09:00',
         heliosUrl: String(f.get('heliosUrl') || '').trim(),
@@ -1620,7 +1909,8 @@ bind.settings = () => {
       },
     }));
     toast('저장했어요.');
-    if (f.get('notify') === 'on' || NATIVE.isNative()) setupAlerts(f.get('notify') === 'on');
+    const want = f.get('notify') === 'on' || f.get('cookRemind') === 'on';
+    if (want || NATIVE.isNative()) setupAlerts(want);
   };
   $('#notify-test').onclick = async () => {
     const ok = await askNotify();
@@ -1889,22 +2179,41 @@ async function askNotify() {
 // 안드로이드 앱: 앞으로 7일 치 알림을 정한 시각에 걸어 둔다. 기록이 바뀌면 다시 계산해 바꿔 건다.
 async function setupNativeAlerts(ask) {
   const st = store.get();
-  const ids = globalThis.sikdanAlertPlanIds(7);
-  if (!st.settings.notify) return NATIVE.cancelAlerts(ids);
+  const ids = [...globalThis.sikdanAlertPlanIds(7), ...globalThis.sikdanCookPlanIds(7)];
+  if (!st.settings.notify && !st.settings.cookRemind) return NATIVE.cancelAlerts(ids);
   const perm = await NATIVE.notifyPermission(ask);
   if (perm !== 'granted') {
     if (ask) toast('알림이 꺼져 있어요. 휴대폰 설정 → 앱 → 식단 → 알림을 켜 주세요.', 4000);
     return;
   }
-  const plan = globalThis.sikdanAlertPlan(st, new Date(), { time: st.settings.notifyTime, days: 7 });
+  const plan = [
+    ...(st.settings.notify ? globalThis.sikdanAlertPlan(st, new Date(), { time: st.settings.notifyTime, days: 7 }) : []),
+    ...(st.settings.cookRemind ? globalThis.sikdanCookPlan(st, new Date(), { days: 7 }) : []),
+  ];
   await NATIVE.scheduleAlerts(plan, ids);
+}
+
+// 웹: 요리 전 알림은 열어 둔 동안만, 오늘·내일 것을 시계로 걸어 둔다.
+let webCookTimers = [];
+function setupWebCookTimers() {
+  webCookTimers.forEach((t) => clearTimeout(t));
+  webCookTimers = [];
+  const st = store.get();
+  if (NATIVE.isNative() || !st.settings.cookRemind || globalThis.Notification?.permission !== 'granted') return;
+  for (const a of globalThis.sikdanCookPlan(st, new Date(), { days: 2 })) {
+    const ms = a.at - Date.now();
+    if (ms > 0 && ms < 2 ** 31 - 1) webCookTimers.push(setTimeout(() => sendNotice(a), ms));
+  }
 }
 
 async function setupAlerts(ask = false) {
   try {
     if (NATIVE.isNative()) return await setupNativeAlerts(ask);
-    if (!store.get().settings.notify) return;
+    const set = store.get().settings;
+    if (!set.notify && !set.cookRemind) return setupWebCookTimers();
     if (ask && !(await askNotify())) return toast('알림이 허용되지 않았어요.', 3000);
+    setupWebCookTimers();
+    if (!set.notify) return;
     if (Notification?.permission !== 'granted') return;
     const reg = await navigator.serviceWorker?.ready;
     if (!reg?.periodicSync) return;
@@ -1955,12 +2264,27 @@ async function start() {
     render();
   });
   render();
+  // 식단 짜기: 다른 화면에서도 띠로 보이고, 식단 계획 화면은 진행에 맞춰 다시 그린다
+  planner.subscribe(() => {
+    paintBanner();
+    if (currentView().key === 'checkup') render();
+  });
+  // 앱이 닫혀 멈췄던 식단 짜기는 다시 열면 이어서 한다
+  planner.resume();
+  paintBanner();
   if (NATIVE.isNative()) startNative();
-  else if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => setupAlerts()).catch(() => {});
+  else {
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => setupAlerts()).catch(() => {});
+    let cookTimer = null;
+    store.subscribe(() => {
+      clearTimeout(cookTimer);
+      cookTimer = setTimeout(() => setupWebCookTimers(), 3000);
+    });
+  }
   navigator.storage?.persist?.().catch(() => {});
 }
 
 // 화면 시험(test/ui-smoke)에서 창을 바로 열어 보려고 둔다.
-globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHelios, openPhotoAdd };
+globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHelios, openPhotoAdd, openSavedRecipe, planner };
 
 start();

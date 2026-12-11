@@ -8,7 +8,7 @@ const API = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3/files';
 
 // 기기마다 다른 설정: 드라이브에 올리지 않고, 받아 올 때도 이 기기 값을 지킨다.
-export const DEVICE_KEYS = ['aiKey', 'googleClientId', 'driveAuto', 'notify', 'notifyTime', 'heliosUrl', 'heliosToken'];
+export const DEVICE_KEYS = ['aiKey', 'googleClientId', 'driveAuto', 'notify', 'notifyTime', 'cookRemind', 'heliosUrl', 'heliosToken'];
 
 export class SyncError extends Error {
   constructor(message, code = 'error') {

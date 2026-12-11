@@ -336,6 +336,7 @@ export function cookDish(state, start, key, dishId, today, servings) {
   const n = servings || slotServings(state, slot);
   const result = deductIngredients(state, dishIngredients(state, dish, n), today);
   let next = mapDish(result.state, start, key, dishId, (d) => ({ ...d, cookedAt: today }));
+  next = keepCookedRecipe(next, dish.recipeId, today);
   if (dish.memoId) next = { ...next, memos: next.memos.map((m) => (m.id === dish.memoId ? { ...m, status: 'eaten' } : m)) };
   return { ...result, state: next };
 }
@@ -370,9 +371,48 @@ export function attachRecipe(state, start, key, dishId, recipe) {
   return { state: mapDish(next, start, key, dishId, (d) => ({ ...d, recipeId: id })), recipe: saved };
 }
 
-// 같은 이름 요리의 예전 레시피가 있으면 다시 쓴다.
+// 같은 이름 요리의 예전 레시피가 있으면 다시 쓴다(보관함에 있는 것 먼저).
 export function findRecipeByName(state, name) {
-  return Object.values(state.recipes || {}).find((r) => normName(r.name) === normName(name)) || null;
+  const all = Object.values(state.recipes || {}).filter((r) => normName(r.name) === normName(name));
+  return all.find((r) => r.saved) || all[0] || null;
+}
+
+// ---------- 레시피 보관함 ----------
+
+// 요리를 마치면 그 레시피를 보관함에 넣고 몇 번 만들었는지 센다.
+export function keepCookedRecipe(state, recipeId, today) {
+  const r = recipeId && state.recipes?.[recipeId];
+  if (!r) return state;
+  return { ...state, recipes: { ...state.recipes, [recipeId]: { ...r, saved: true, cookedCount: (r.cookedCount || 0) + 1, lastCookedAt: today } } };
+}
+
+export function setRecipeSaved(state, recipeId, saved) {
+  const r = state.recipes?.[recipeId];
+  if (!r) return state;
+  return { ...state, recipes: { ...state.recipes, [recipeId]: { ...r, saved: !!saved } } };
+}
+
+// 보관함 목록: 최근에 만든 것부터. query 가 있으면 이름·재료로 거른다.
+export function savedRecipes(state, query = '') {
+  const q = normName(query);
+  return Object.values(state.recipes || {})
+    .filter((r) => r.saved)
+    .filter((r) => !q || normName(r.name).includes(q) || (r.ingredients || []).some((i) => normName(i.name).includes(q)))
+    .sort((a, b) => String(b.lastCookedAt || b.createdAt || '').localeCompare(String(a.lastCookedAt || a.createdAt || '')) || (b.cookedCount || 0) - (a.cookedCount || 0));
+}
+
+// 보관함 레시피를 식단 칸에 넣는다.
+export function addRecipeToSlot(state, start, key, recipeId) {
+  const r = state.recipes?.[recipeId];
+  if (!r) return state;
+  let next = M.ensureWeek(state, start);
+  const slot = M.getSlot(M.getWeek(next, start), key);
+  next = M.setSlot(next, start, key, {
+    ...slot,
+    cook: true,
+    dishes: [...slot.dishes, { id: M.uid('dish'), name: r.name, recipeId, ...(r.minutes ? { minutes: r.minutes } : {}), ...(r.nutrition?.kcal ? { kcal: r.nutrition.kcal } : {}) }],
+  });
+  return next;
 }
 
 // 재료가 집에 있는지 표시(레시피 화면)
@@ -425,7 +465,7 @@ export function weekDishes(state, start) {
   return out;
 }
 
-// 점검 요일이거나 그 뒤(같은 주 안)면 다음 주를, 아니면 이번 주를 짠다.
+// 식단 계획 요일이거나 그 뒤(같은 주 안)면 다음 주를, 아니면 이번 주를 짠다.
 export function checkupTarget(todayIso, checkupDay) {
   const idx = (k) => M.DAYS.findIndex((d) => d.key === k);
   const start = M.weekStart(todayIso);
@@ -488,6 +528,28 @@ export function applyDraft(state, start, draft, keys) {
     ...next,
     memos: next.memos.map((m) => (usedMemos.has(m.id) && m.status === 'waiting' ? { ...m, status: 'planned' } : m)),
   };
+}
+
+// 식단 계획에서 미리 찾은 레시피(이름별)를 넣은 요리에 잇는다. 같은 이름은 레시피 하나를 같이 쓴다.
+export function attachPlannedRecipes(state, start, keys, recipes = {}, now = new Date()) {
+  let next = state;
+  const ids = {};
+  for (const key of keys) {
+    for (const d of M.getSlot(M.getWeek(next, start), key).dishes) {
+      if (d.recipeId || d.leftover) continue;
+      const n = normName(d.name);
+      const r = recipes[n];
+      if (!r) continue;
+      if (!ids[n]) {
+        const made = attachRecipe(next, start, key, d.id, { ...r, createdAt: r.createdAt || now.toISOString() });
+        next = made.state;
+        ids[n] = made.recipe.id;
+      } else {
+        next = mapDish(next, start, key, d.id, (x) => ({ ...x, recipeId: ids[n] }));
+      }
+    }
+  }
+  return next;
 }
 
 // 지난주에 안 만든 요리를 메모함으로 돌려 다음 주에 다시 고를 수 있게 한다.

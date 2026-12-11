@@ -32,6 +32,12 @@
 
         </activity>
 
+        <!-- 식단 계획을 AI 가 짜는 동안 앱이 멈추지 않게 (진행 알림) -->
+        <service
+            android:name=".PlanService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
         <!-- 카메라로 찍은 사진을 앱 화면에 넘길 때 쓴다 (사진으로 재료 넣기) -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -48,4 +54,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 요리 타이머가 끝나면 진동 -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- 식단 짜는 동안 진행 알림(앞쪽 서비스) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 </manifest>

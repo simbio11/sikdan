@@ -134,6 +134,19 @@ export async function cancelTimer(tm) {
   await cancelAlerts([timerNoticeId(tm.id)]);
 }
 
+// 식단 계획을 AI 가 짜는 동안 다른 앱으로 가도 멈추지 않게, 휴대폰 알림줄에 '짜는 중' 알림을 띄워 둔다.
+// (안드로이드는 앱이 뒤로 가면 잠시 뒤 멈추게 하는데, 이 알림이 떠 있는 동안은 계속 돈다)
+export async function keepAlive(on, text = '') {
+  const sk = plug('Sikdan');
+  if (!sk || typeof sk.keepAlive !== 'function') return false;
+  try {
+    await sk.keepAlive({ on: Boolean(on), title: '식단 계획', text: String(text || 'AI가 식단을 짜는 중이에요') });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function shareText(text, title = '식단') {
   await need('Sikdan').shareText({ text, title });
 }

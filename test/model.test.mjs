@@ -190,7 +190,7 @@ test('todaysMeals: 오늘 요리할 끼니만', () => {
   assert.equal(meals[0].slot.dishes[0].name, '카레');
 });
 
-test('nextCheckup: 다음 점검 요일', () => {
+test('nextCheckup: 다음 식단 계획 요일', () => {
   assert.equal(M.nextCheckup('2026-12-11', 'sun'), '2026-12-13');
   assert.equal(M.nextCheckup('2026-12-13', 'sun'), '2026-12-13');
   assert.equal(M.nextCheckup('2026-12-14', 'sat'), '2026-12-19');
