@@ -1,0 +1,10 @@
+{
+  "name": "sikdan",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "집에 있는 재료로 일주일 식단을 짜는 AI 식단 관리 앱 (PWA)",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
