@@ -1826,7 +1826,7 @@ function renderSettings(s) {
       <label class="check"><input type="checkbox" name="notify" ${st.notify ? 'checked' : ''}> 하루 한 번 알림 받기 <small class="muted">식단 계획 날, 기한이 다가온 재료·남은 음식</small></label>
       ${NATIVE.isNative() ? `<label>알림 시각<input type="time" name="notifyTime" value="${esc(st.notifyTime || '09:00')}"></label>` : ''}
       <label class="check"><input type="checkbox" name="cookRemind" ${st.cookRemind ? 'checked' : ''}> 요리하기 전에 알림 받기 <small class="muted">식단표에 넣은 요리, 끼니 시각보다 먼저</small></label>
-      <label>얼마나 먼저<select name="cookLead">${[15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${Number(st.cookLead ?? 60) === m ? 'selected' : ''}>${m < 60 ? `${m}분` : `${m / 60}시간${m % 60 ? ' 반' : ''}`} 전</option>`).join('')}</select></label>
+      <label>얼마나 먼저<select name="cookLead">${[15, 30, 45, 60, 90, 120].map((m) => `<option value="${m}" ${Number(st.cookLead ?? 60) === m ? 'selected' : ''}>${m < 60 ? `${m}분` : `${Math.floor(m / 60)}시간${m % 60 ? ' 반' : ''}`} 전</option>`).join('')}</select></label>
       <div class="grid3">${M.MEALS.map((m) => `<label>${m.label} 시각<input type="time" name="meal-${m.key}" value="${esc(st.mealTimes?.[m.key] || globalThis.sikdanMealTimes?.[m.key] || '')}"></label>`).join('')}</div>
       ${NATIVE.isNative() ? '' : '<p class="muted small">웹에서는 요리 전 알림이 앱(사이트)을 열어 둔 동안만 와요. 정확한 시각 알림은 안드로이드 앱에서 돼요.</p>'}
       <p class="muted small" id="notify-state">${esc(notifyStatus())}</p>
