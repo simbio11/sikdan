@@ -1,0 +1,496 @@
+// 부엌 계산 모음(순수 함수): 단위 환산, 재료 이름 맞추기, 장보기 양, 요리 완료 차감,
+// 메뉴 평가 이력, AI 식단 초안 넣기. 숫자 계산은 AI 대신 여기서 한다.
+import * as M from './model.js';
+
+// ---------- 단위 ----------
+
+const MASS = { g: 1, kg: 1000, 근: 600 };
+const VOLUME = { ml: 1, L: 1000, l: 1000, 컵: 200, 큰술: 15, 작은술: 5 };
+// 셀 수 있어서 올림해서 사는 단위
+const WHOLE_UNITS = ['개', '모', '단', '봉', '봉지', '팩', '마리', '포기', '캔', '병', '통', '판', '묶음', '송이', '덩이', '줄', '알', '장', '쪽'];
+
+export function unitKind(unit) {
+  const u = String(unit || '').trim();
+  if (u in MASS) return 'mass';
+  if (u in VOLUME) return 'volume';
+  return `count:${u}`;
+}
+
+// 같은 종류 단위끼리만 기본 단위(g, ml, 그 단위 그대로)로 바꾼다.
+export function toBase(qty, unit) {
+  const u = String(unit || '').trim();
+  if (qty == null || !Number.isFinite(Number(qty))) return null;
+  if (u in MASS) return Number(qty) * MASS[u];
+  if (u in VOLUME) return Number(qty) * VOLUME[u];
+  return Number(qty);
+}
+
+export function fromBase(amount, unit) {
+  const u = String(unit || '').trim();
+  if (u in MASS) return amount / MASS[u];
+  if (u in VOLUME) return amount / VOLUME[u];
+  return amount;
+}
+
+export function sameKind(a, b) {
+  return unitKind(a) === unitKind(b);
+}
+
+// 살 양을 보기 좋게: 셀 수 있는 단위는 올림, g·ml 는 10 단위 올림, 나머지는 소수 한 자리
+export function roundBuy(qty, unit) {
+  if (qty == null) return null;
+  const u = String(unit || '').trim();
+  if (WHOLE_UNITS.includes(u)) return Math.max(1, Math.ceil(qty - 1e-9));
+  if (u === 'g' || u === 'ml') return Math.max(10, Math.ceil(qty / 10 - 1e-9) * 10);
+  return Math.round(qty * 10) / 10 || 0.1;
+}
+
+// ---------- 재료 이름 ----------
+
+const ALIASES = { 달걀: '계란', 쇠고기: '소고기', 돈육: '돼지고기', 다진마늘: '다진마늘', 마늘다진것: '다진마늘' };
+const ALWAYS_HAVE = ['물'];
+
+export function normName(name) {
+  const n = String(name || '')
+    .replace(/\([^)]*\)/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+  return ALIASES[n] || n;
+}
+
+// 이름이 같거나, 두 글자 넘는 한쪽이 다른 쪽에 들어 있으면 같은 재료로 본다.
+export function sameIngredient(a, b) {
+  const x = normName(a);
+  const y = normName(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  if (x.length < 2 || y.length < 2) return false;
+  return x.includes(y) || y.includes(x);
+}
+
+export function isStaple(name, staples = []) {
+  return [...ALWAYS_HAVE, ...staples].some((s) => normName(s) === normName(name));
+}
+
+// ---------- 장보기 구역 ----------
+
+export const SECTIONS = [
+  { key: 'veg', label: '채소·과일', words: ['파', '양파', '마늘', '감자', '고구마', '당근', '무', '배추', '양배추', '애호박', '호박', '오이', '버섯', '브로콜리', '파프리카', '피망', '시금치', '상추', '깻잎', '콩나물', '숙주', '부추', '고추', '토마토', '가지', '생강', '청경채', '사과', '바나나', '레몬', '대파', '쪽파', '미나리', '연근', '우엉', '열무', '아보카도'] },
+  { key: 'meat', label: '고기·해산물', words: ['고기', '돼지', '소고기', '닭', '삼겹', '목살', '앞다리', '등심', '안심', '다짐육', '베이컨', '생선', '고등어', '연어', '오징어', '새우', '조개', '바지락', '홍합', '멸치', '참치', '명태', '동태', '갈치', '낙지', '쭈꾸미', '굴'] },
+  { key: 'dairy', label: '계란·유제품', words: ['계란', '우유', '치즈', '버터', '요거트', '요구르트', '생크림'] },
+  { key: 'tofu', label: '두부·가공식품', words: ['두부', '햄', '소시지', '어묵', '유부', '만두', '김치', '김', '맛살', '스팸', '떡'] },
+  { key: 'grain', label: '쌀·면·빵', words: ['쌀', '현미', '잡곡', '라면', '국수', '소면', '파스타', '스파게티', '우동', '당면', '빵', '밀가루', '부침가루', '튀김가루', '전분', '오트밀'] },
+  { key: 'sauce', label: '양념·소스', words: ['간장', '된장', '고추장', '쌈장', '굴소스', '케첩', '마요네즈', '식초', '설탕', '소금', '참기름', '들기름', '올리브유', '식용유', '맛술', '미림', '물엿', '올리고당', '카레', '짜장', '육수', '다시다', '액젓', '후추', '고춧가루', '깨'] },
+];
+
+export function sectionOf(name) {
+  const n = normName(name);
+  // 더 긴 낱말이 먼저 맞게(예: 고춧가루는 양념, 고추는 채소)
+  let best = null;
+  for (const s of SECTIONS) {
+    for (const w of s.words) {
+      if (n.includes(w) && (!best || w.length > best.len)) best = { key: s.key, len: w.length };
+    }
+  }
+  return best ? best.key : 'etc';
+}
+
+export function sectionLabel(key) {
+  return SECTIONS.find((s) => s.key === key)?.label || '기타';
+}
+
+// ---------- 끼니·인분 ----------
+
+export const ROLES = {
+  main: '메인',
+  side: '반찬',
+  soup: '국·찌개',
+  rice: '밥',
+  bowl: '한 그릇',
+};
+
+export function slotServings(state, slot) {
+  const n = Number(slot?.servings);
+  return Number.isFinite(n) && n > 0 ? n : Math.max(1, Number(state.settings.people) || 1);
+}
+
+export function slotStyle(settings, dayKey, slot) {
+  if (slot?.style) return slot.style;
+  return dayKey === 'sat' || dayKey === 'sun' ? settings.weekendStyle : settings.weekdayStyle;
+}
+
+function scaleList(list, factor) {
+  return (list || []).map((i) => ({
+    name: i.name,
+    qty: i.qty == null ? null : Math.round(Number(i.qty) * factor * 1000) / 1000,
+    unit: i.unit || '',
+  }));
+}
+
+// 이 끼니 인분에 맞춘 요리 재료. 레시피가 있으면 레시피, 없으면 식단 초안의 재료.
+export function dishIngredients(state, dish, servings) {
+  const recipe = dish.recipeId ? state.recipes?.[dish.recipeId] : null;
+  if (recipe && recipe.ingredients?.length) {
+    return scaleList(recipe.ingredients, servings / (recipe.servings || servings));
+  }
+  return scaleList(dish.ingredients, servings / (dish.servings || servings));
+}
+
+// ---------- 장보기 ----------
+
+// 한 주에서 아직 안 만든 요리에 드는 재료를 모은다.
+export function weekNeeds(state, start) {
+  const week = M.getWeek(state, start);
+  const needs = [];
+  for (const [key, slot] of Object.entries(week.slots)) {
+    if (!slot.cook) continue;
+    const servings = slotServings(state, slot);
+    for (const dish of slot.dishes || []) {
+      if (dish.cookedAt) continue;
+      for (const ing of dishIngredients(state, dish, servings)) {
+        if (!ing.name) continue;
+        needs.push({ ...ing, dish: dish.name, slot: key });
+      }
+    }
+  }
+  return needs;
+}
+
+// 같은 재료·같은 종류 단위끼리 합친다.
+export function sumNeeds(needs) {
+  const groups = [];
+  for (const n of needs) {
+    const kind = unitKind(n.unit);
+    let g = groups.find((x) => sameIngredient(x.name, n.name) && (x.kind === kind || x.qty == null || n.qty == null));
+    if (!g) {
+      g = { name: n.name, unit: n.unit, kind, qty: null, base: 0, unknown: false, dishes: [] };
+      groups.push(g);
+    }
+    if (n.qty == null) g.unknown = true;
+    else if (g.kind === kind) g.base += toBase(n.qty, n.unit);
+    else g.unknown = true;
+    if (!g.dishes.includes(n.dish)) g.dishes.push(n.dish);
+  }
+  return groups.map((g) => ({
+    name: g.name,
+    unit: g.unit,
+    qty: g.base > 0 ? fromBase(g.base, g.unit) : null,
+    dishes: g.dishes,
+  }));
+}
+
+function haveFor(state, name, unit, today) {
+  const kind = unitKind(unit);
+  let base = 0;
+  let unknown = false;
+  let any = false;
+  const notes = [];
+  for (const ing of state.ingredients) {
+    if (!sameIngredient(ing.name, name)) continue;
+    if (today && M.expiryStatus(ing, today).level === 'expired') continue;
+    any = true;
+    notes.push(M.formatQty(ing) ? `${ing.name} ${M.formatQty(ing)}` : ing.name);
+    if (ing.qty == null) unknown = true;
+    else if (unitKind(ing.unit) === kind) base += toBase(ing.qty, ing.unit);
+    else unknown = true; // 단위가 달라 비교할 수 없으면 있다고 본다
+  }
+  return { any, base, unknown, note: notes.join(', ') };
+}
+
+// 장보기 목록: 필요한 양 - 집에 있는 양. 상비 양념, 양을 모르는 재고는 있다고 본다.
+export function computeShopping(state, start, today) {
+  const items = [];
+  for (const need of sumNeeds(weekNeeds(state, start))) {
+    if (isStaple(need.name, state.settings.staples)) continue;
+    const have = haveFor(state, need.name, need.unit, today);
+    if (have.any && (have.unknown || need.qty == null)) continue;
+    let qty = need.qty;
+    if (qty != null) {
+      const left = toBase(qty, need.unit) - have.base;
+      if (left <= 1e-9) continue;
+      qty = roundBuy(fromBase(left, need.unit), need.unit);
+    }
+    items.push({
+      id: M.uid('buy'),
+      name: need.name,
+      qty,
+      unit: qty == null ? '' : need.unit,
+      section: sectionOf(need.name),
+      checked: false,
+      dishes: need.dishes,
+      have: have.any ? have.note : '',
+    });
+  }
+  return items;
+}
+
+// 목록을 다시 계산해도 손으로 넣은 것과 이미 체크한 것은 남긴다.
+export function refreshShopping(state, start, today) {
+  const prev = state.shopping && state.shopping.week === start ? state.shopping.items : [];
+  const fresh = computeShopping(state, start, today).map((item) => {
+    const old = prev.find((p) => !p.manual && normName(p.name) === normName(item.name));
+    return old ? { ...item, id: old.id, checked: old.checked } : item;
+  });
+  const manual = prev.filter((p) => p.manual);
+  return { ...state, shopping: { week: start, items: [...fresh, ...manual], updatedAt: new Date().toISOString() } };
+}
+
+export function addShoppingItem(state, text, start) {
+  const parsed = M.parseIngredientLine(text);
+  const current = state.shopping || { week: start, items: [] };
+  const added = parsed.map((p) => ({
+    id: M.uid('buy'),
+    name: p.name,
+    qty: p.qty,
+    unit: p.unit,
+    section: sectionOf(p.name),
+    checked: false,
+    manual: true,
+    dishes: [],
+    have: '',
+  }));
+  return { ...state, shopping: { ...current, week: current.week || start, items: [...current.items, ...added] } };
+}
+
+// 체크한 것을 냉장고에 넣고 목록에서 뺀다.
+export function stockChecked(state, today) {
+  const items = state.shopping?.items || [];
+  const bought = items.filter((i) => i.checked);
+  let list = state.ingredients;
+  for (const b of bought) list = M.mergeIngredient(list, M.makeIngredient({ name: b.name, qty: b.qty, unit: b.unit }, today));
+  return {
+    state: { ...state, ingredients: list, shopping: { ...state.shopping, items: items.filter((i) => !i.checked) } },
+    count: bought.length,
+  };
+}
+
+// ---------- 요리 완료 ----------
+
+// 재고에서 요리 재료를 뺀다. 기한 가까운 것부터, 냉동은 마지막.
+export function deductIngredients(state, needs, today) {
+  let list = [...state.ingredients];
+  const used = [];
+  const missing = [];
+  const unknown = [];
+  for (const need of needs) {
+    if (isStaple(need.name, state.settings.staples)) continue;
+    const candidates = M.sortByExpiry(list.filter((i) => sameIngredient(i.name, need.name)), today)
+      .sort((a, b) => (a.location === 'freezer') - (b.location === 'freezer'));
+    if (!candidates.length) {
+      missing.push(need.name);
+      continue;
+    }
+    if (need.qty == null) {
+      unknown.push(candidates[0].name);
+      continue;
+    }
+    let left = toBase(need.qty, need.unit);
+    let took = false;
+    for (const c of candidates) {
+      if (left <= 1e-9) break;
+      if (c.qty == null || !sameKind(c.unit, need.unit)) {
+        unknown.push(c.name);
+        left = 0;
+        break;
+      }
+      const have = toBase(c.qty, c.unit);
+      const take = Math.min(have, left);
+      left -= take;
+      took = true;
+      const rest = Math.round(fromBase(have - take, c.unit) * 1000) / 1000;
+      list = rest <= 1e-6 ? list.filter((x) => x.id !== c.id) : list.map((x) => (x.id === c.id ? { ...x, qty: rest } : x));
+    }
+    if (took) used.push(need.name);
+    if (left > 1e-6) missing.push(need.name);
+  }
+  return { state: { ...state, ingredients: list }, used: unique(used), missing: unique(missing), unknown: unique(unknown) };
+}
+
+function unique(a) {
+  return [...new Set(a)];
+}
+
+function mapDish(state, start, key, dishId, fn) {
+  const week = M.getWeek(state, start);
+  const slot = M.getSlot(week, key);
+  return {
+    ...state,
+    weeks: {
+      ...state.weeks,
+      [start]: {
+        ...week,
+        slots: { ...week.slots, [key]: { ...slot, dishes: slot.dishes.map((d) => (d.id === dishId ? fn(d) : d)) } },
+      },
+    },
+  };
+}
+
+export function findDish(state, start, key, dishId) {
+  return M.getSlot(M.getWeek(state, start), key).dishes.find((d) => d.id === dishId) || null;
+}
+
+export function cookDish(state, start, key, dishId, today, servings) {
+  const dish = findDish(state, start, key, dishId);
+  if (!dish) return { state, used: [], missing: [], unknown: [] };
+  const slot = M.getSlot(M.getWeek(state, start), key);
+  const n = servings || slotServings(state, slot);
+  const result = deductIngredients(state, dishIngredients(state, dish, n), today);
+  let next = mapDish(result.state, start, key, dishId, (d) => ({ ...d, cookedAt: today }));
+  if (dish.memoId) next = { ...next, memos: next.memos.map((m) => (m.id === dish.memoId ? { ...m, status: 'eaten' } : m)) };
+  return { ...result, state: next };
+}
+
+export function uncookDish(state, start, key, dishId) {
+  return mapDish(state, start, key, dishId, (d) => {
+    const { cookedAt, ...rest } = d;
+    return rest;
+  });
+}
+
+export function rateDish(state, start, key, dishId, rating) {
+  return mapDish(state, start, key, dishId, (d) => ({ ...d, rating: d.rating === rating ? null : rating }));
+}
+
+export function toggleLock(state, start, key, dishId) {
+  return mapDish(state, start, key, dishId, (d) => ({ ...d, locked: !d.locked }));
+}
+
+export function setSlotServings(state, start, key, servings) {
+  const week = M.getWeek(state, start);
+  const slot = M.getSlot(week, key);
+  const n = Math.max(1, Math.round(Number(servings) || 1));
+  return { ...state, weeks: { ...state.weeks, [start]: { ...week, slots: { ...week.slots, [key]: { ...slot, servings: n } } } } };
+}
+
+// 레시피를 저장하고 요리에 잇는다.
+export function attachRecipe(state, start, key, dishId, recipe) {
+  const id = recipe.id || M.uid('rcp');
+  const saved = { ...recipe, id, createdAt: recipe.createdAt || new Date().toISOString() };
+  const next = { ...state, recipes: { ...(state.recipes || {}), [id]: saved } };
+  return { state: mapDish(next, start, key, dishId, (d) => ({ ...d, recipeId: id })), recipe: saved };
+}
+
+// 같은 이름 요리의 예전 레시피가 있으면 다시 쓴다.
+export function findRecipeByName(state, name) {
+  return Object.values(state.recipes || {}).find((r) => normName(r.name) === normName(name)) || null;
+}
+
+// 재료가 집에 있는지 표시(레시피 화면)
+export function markHave(state, ingredients, today) {
+  return ingredients.map((ing) => {
+    if (isStaple(ing.name, state.settings.staples)) return { ...ing, have: 'staple' };
+    const h = haveFor(state, ing.name, ing.unit, today);
+    if (!h.any) return { ...ing, have: 'no' };
+    if (h.unknown || ing.qty == null) return { ...ing, have: 'yes', note: h.note };
+    return { ...ing, have: h.base + 1e-9 >= toBase(ing.qty, ing.unit) ? 'yes' : 'some', note: h.note };
+  });
+}
+
+// ---------- 평가·이력 ----------
+
+export function ratingHistory(state) {
+  const liked = new Set();
+  const disliked = new Set();
+  for (const week of Object.values(state.weeks)) {
+    for (const slot of Object.values(week.slots || {})) {
+      for (const d of slot.dishes || []) {
+        if (d.rating === 'good') liked.add(d.name);
+        if (d.rating === 'bad') disliked.add(d.name);
+      }
+    }
+  }
+  for (const n of disliked) liked.delete(n);
+  return { liked: [...liked], disliked: [...disliked] };
+}
+
+export function recentDishes(state, start, weeksBack = 2) {
+  const names = [];
+  for (let i = 1; i <= weeksBack; i++) {
+    const week = state.weeks[M.addDays(start, -7 * i)];
+    if (!week) continue;
+    for (const slot of Object.values(week.slots)) for (const d of slot.dishes || []) names.push(d.name);
+  }
+  return unique(names);
+}
+
+export function weekDishes(state, start) {
+  const week = M.getWeek(state, start);
+  const out = [];
+  for (const d of M.DAYS) {
+    for (const m of M.MEALS) {
+      const key = M.slotKey(d.key, m.key);
+      for (const dish of M.getSlot(week, key).dishes) out.push({ key, day: d, meal: m, dish });
+    }
+  }
+  return out;
+}
+
+// 점검 요일이거나 그 뒤(같은 주 안)면 다음 주를, 아니면 이번 주를 짠다.
+export function checkupTarget(todayIso, checkupDay) {
+  const idx = (k) => M.DAYS.findIndex((d) => d.key === k);
+  const start = M.weekStart(todayIso);
+  return idx(M.dayKeyOf(todayIso)) >= idx(checkupDay) ? M.addDays(start, 7) : start;
+}
+
+// 요리할 칸만 남기고 나머지는 끈다.
+export function setCookSlots(state, start, keys) {
+  const week = M.getWeek(state, start);
+  const slots = { ...week.slots };
+  for (const d of M.DAYS) {
+    for (const m of M.MEALS) {
+      const k = M.slotKey(d.key, m.key);
+      const on = keys.includes(k);
+      const slot = slots[k] || { cook: false, dishes: [] };
+      if (on || slot.cook) slots[k] = { ...slot, cook: on };
+    }
+  }
+  return { ...state, weeks: { ...state.weeks, [start]: { ...week, slots } } };
+}
+
+export function cookKeys(state, start) {
+  return Object.entries(M.getWeek(state, start).slots).filter(([, s]) => s.cook).map(([k]) => k);
+}
+
+// AI 초안을 고른 칸에만 넣는다. 고정한 요리는 그대로 두고 그 칸의 나머지만 바꾼다.
+export function applyDraft(state, start, draft, keys) {
+  let next = state;
+  const usedMemos = new Set();
+  for (const key of keys) {
+    const found = draft.slots.find((s) => s.slot === key);
+    if (!found) continue;
+    const week = M.getWeek(next, start);
+    const slot = M.getSlot(week, key);
+    const locked = slot.dishes.filter((d) => d.locked);
+    const servings = slotServings(next, slot);
+    const fresh = found.dishes
+      .filter((d) => !locked.some((l) => normName(l.name) === normName(d.name)))
+      .map((d) => {
+        const memo = d.memoId ? next.memos.find((m) => m.id === d.memoId) : null;
+        if (memo) usedMemos.add(memo.id);
+        return {
+          id: M.uid('dish'),
+          name: d.name,
+          role: d.role,
+          minutes: d.minutes,
+          ingredients: d.ingredients,
+          servings,
+          ai: true,
+          ...(memo ? { memoId: memo.id } : {}),
+        };
+      });
+    next = {
+      ...next,
+      weeks: { ...next.weeks, [start]: { ...week, slots: { ...week.slots, [key]: { ...slot, cook: true, dishes: [...locked, ...fresh] } } } },
+    };
+  }
+  return {
+    ...next,
+    memos: next.memos.map((m) => (usedMemos.has(m.id) && m.status === 'waiting' ? { ...m, status: 'planned' } : m)),
+  };
+}
+
+// 지난주에 안 만든 요리를 메모함으로 돌려 다음 주에 다시 고를 수 있게 한다.
+export function carryOver(state, names, now = new Date()) {
+  const memos = names.map((name) => ({ ...M.makeMemo(name, now), carried: true }));
+  return { ...state, memos: [...memos, ...state.memos] };
+}

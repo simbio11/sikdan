@@ -1,5 +1,5 @@
 // 브라우저 없이 화면 코드가 오류 없이 그려지는지 확인하는 연기 시험.
-// 작은 가짜 DOM 을 깔고 app.js 를 불러와 다섯 화면을 차례로 그린다.
+// 작은 가짜 DOM 을 깔고 app.js 를 불러와 모든 화면을 차례로 그린다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as M from '../js/model.js';
@@ -29,7 +29,11 @@ seeded.ingredients = [
 ];
 seeded.memos = [M.makeMemo('김치찌개 https://youtu.be/abc'), M.makeMemo('<b>마파두부</b>')];
 seeded = M.ensureWeek(seeded, start);
-seeded = M.setSlot(seeded, start, M.slotKey(M.dayKeyOf(today), 'dinner'), { cook: true, dishes: ['카레'] });
+seeded = M.setSlot(seeded, start, M.slotKey(M.dayKeyOf(today), 'dinner'), {
+  cook: true,
+  dishes: [{ id: 'd1', name: '카레', ingredients: [{ name: '감자', qty: 2, unit: '개' }, { name: '<i>당근</i>', qty: 1, unit: '개' }], servings: 2 }],
+});
+seeded.shopping = { week: start, items: [{ id: 'b1', name: '감자', qty: 2, unit: '개', section: 'veg', checked: false, dishes: ['카레'], have: '' }] };
 
 globalThis.localStorage = {
   data: { 'sikdan:state': JSON.stringify(seeded) },
@@ -48,16 +52,18 @@ globalThis.document = {
 };
 Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
 
-test('다섯 화면이 오류 없이 그려지고 핵심 내용이 보임', async () => {
+test('모든 화면이 오류 없이 그려지고 핵심 내용이 보임', async () => {
   await import('../js/app.js');
   await new Promise((r) => setTimeout(r, 20));
 
   const views = {
-    home: ['오늘', '카레', '먼저 쓸 재료', '두부', '정기점검'],
+    home: ['오늘', '카레', '먼저 쓸 재료', '두부', '주간 점검', '점검 시작', '살 것 1개'],
     fridge: ['한 줄로 넣기', '두부', '계란', '만두', '추정'],
     plan: ['카레', M.weekLabel(start)],
     memo: ['김치찌개', 'i.ytimg.com/vi/abc', '&lt;b&gt;마파두부'],
-    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '백업 파일 받기'],
+    shop: ['식단표로 다시 계산', '채소·과일', '감자', '2개'],
+    checkup: ['지난주 돌아보기', '1. 지난주 돌아보기'],
+    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', 'v0.2'],
   };
   for (const [key, expects] of Object.entries(views)) {
     location.hash = `#/${key}`;

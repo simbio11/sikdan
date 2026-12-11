@@ -47,6 +47,7 @@ export function defaultSettings() {
     staples: [...DEFAULT_STAPLES],
     aiProvider: 'gemini',
     aiKey: '',
+    aiModel: '', // 비우면 기본 모델
     theme: 'auto',
   };
 }
@@ -57,6 +58,8 @@ export function emptyState() {
     ingredients: [],
     memos: [],
     weeks: {},
+    recipes: {},
+    shopping: null,
     settings: defaultSettings(),
   };
 }
@@ -70,6 +73,8 @@ export function normalizeState(raw) {
     ingredients: Array.isArray(raw.ingredients) ? raw.ingredients.filter(isObj) : [],
     memos: Array.isArray(raw.memos) ? raw.memos.filter(isObj) : [],
     weeks: isObj(raw.weeks) ? raw.weeks : {},
+    recipes: isObj(raw.recipes) ? raw.recipes : {},
+    shopping: isObj(raw.shopping) && Array.isArray(raw.shopping.items) ? raw.shopping : null,
     settings: { ...base.settings, ...(isObj(raw.settings) ? raw.settings : {}) },
   };
 }
@@ -379,9 +384,17 @@ export function setSlot(state, startIso, key, slot) {
     ...state,
     weeks: {
       ...state.weeks,
-      [startIso]: { ...week, slots: { ...week.slots, [key]: { cook: !!slot.cook, dishes } } },
+      [startIso]: { ...week, slots: { ...week.slots, [key]: { ...keepExtras(getSlot(week, key)), ...keepExtras(slot), cook: !!slot.cook, dishes } } },
     },
   };
+}
+
+// 칸의 인분·식단 형태 같은 덧붙인 값은 내용을 고쳐도 남긴다.
+function keepExtras(slot) {
+  const out = {};
+  if (slot && slot.servings) out.servings = slot.servings;
+  if (slot && slot.style) out.style = slot.style;
+  return out;
 }
 
 // 두 칸의 내용을 맞바꾼다(끌어서 옮기기).

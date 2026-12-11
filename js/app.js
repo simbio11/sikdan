@@ -1,4 +1,6 @@
 import * as M from './model.js';
+import * as K from './kitchen.js';
+import * as AI from './ai.js';
 import { createStore, exportBackup, importBackup } from './store.js';
 
 const store = createStore();
@@ -10,6 +12,8 @@ const ui = {
   fridgeQuery: '',
   memoFilter: 'waiting',
   weekOffset: 0,
+  checkup: null, // 주간 점검 진행 상태
+  shopWeek: null,
 };
 
 const today = () => M.toISODate(new Date());
@@ -28,16 +32,22 @@ const ICONS = {
   left: '<path d="M15 18l-6-6 6-6"/>',
   right: '<path d="M9 18l6-6-6-6"/>',
   play: '<path d="M8 5v14l11-7z"/>',
+  shop: '<path d="M3 4h2l2.4 11.2a1 1 0 0 0 1 .8h9.2a1 1 0 0 0 1-.8L21 8H6"/><circle cx="9" cy="20" r="1.3"/><circle cx="18" cy="20" r="1.3"/>',
+  lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  check: '<path d="M5 12l5 5 9-10"/>',
+  spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
 };
 
 const icon = (name, cls = '') =>
   `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name]}</svg>`;
 
 const VIEWS = [
-  { key: 'home', label: '홈', render: renderHome },
-  { key: 'fridge', label: '냉장고', render: renderFridge },
-  { key: 'plan', label: '식단표', render: renderPlan },
-  { key: 'memo', label: '메모', render: renderMemo },
+  { key: 'home', label: '홈', render: renderHome, tab: true },
+  { key: 'fridge', label: '냉장고', render: renderFridge, tab: true },
+  { key: 'plan', label: '식단표', render: renderPlan, tab: true },
+  { key: 'shop', label: '장보기', render: renderShop, tab: true },
+  { key: 'memo', label: '메모', render: renderMemo, tab: true },
+  { key: 'checkup', label: '주간 점검', render: renderCheckup },
   { key: 'settings', label: '설정', render: renderSettings },
 ];
 
@@ -48,20 +58,62 @@ function currentView() {
 
 // ---------- 공통 ----------
 
-function toast(msg) {
+function toast(msg, ms = 2200) {
   const el = $('#toast');
   el.textContent = msg;
   el.classList.add('show');
   clearTimeout(toast.t);
-  toast.t = setTimeout(() => el.classList.remove('show'), 2200);
+  toast.t = setTimeout(() => el.classList.remove('show'), ms);
 }
 
+// 같은 창을 다시 그려도 되게(인분 바꾸기 등) 이미 열려 있으면 내용만 바꾼다.
 function openDialog(html, onMount) {
   const dlg = $('#dialog');
   dlg.innerHTML = `<form method="dialog" class="sheet">${html}</form>`;
-  dlg.showModal();
-  dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }, { once: true });
+  if (!dlg.open) dlg.showModal();
+  dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
   onMount?.(dlg.querySelector('form'), () => dlg.close());
+}
+
+// ---------- AI 공통 ----------
+
+function aiReady() {
+  return AI.hasKey(store.get().settings);
+}
+
+function needKey() {
+  openDialog(`
+    <h2>AI 키가 필요해요</h2>
+    <p>설정에서 Gemini(무료)나 Claude API 키를 넣으면 이 기능을 쓸 수 있어요. 키를 만드는 방법은 설정 화면에 적어 두었어요.</p>
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button><a class="btn" href="#/settings" data-act="go">설정으로</a></div>`,
+  (form, close) => { form.querySelector('[data-act="go"]').onclick = () => close(); });
+}
+
+// AI 를 부르는 동안 버튼을 잠그고, 실패하면 이유를 알려 준다.
+async function runAI(btn, fn) {
+  if (!aiReady()) {
+    needKey();
+    return undefined;
+  }
+  const label = btn ? btn.innerHTML : '';
+  if (btn) {
+    btn.disabled = true;
+    btn.classList.add('busy');
+    btn.textContent = 'AI가 생각하는 중…';
+  }
+  try {
+    return await fn();
+  } catch (e) {
+    toast(e instanceof AI.AIError ? e.message : 'AI 요청 중에 문제가 생겼어요. 다시 해 보세요.', 4500);
+    console.warn(e);
+    return undefined;
+  } finally {
+    if (btn && btn.isConnected !== false) {
+      btn.disabled = false;
+      btn.classList.remove('busy');
+      btn.innerHTML = label;
+    }
+  }
 }
 
 function applyTheme(theme) {
@@ -72,13 +124,17 @@ function applyTheme(theme) {
 function render() {
   const view = currentView();
   const s = store.get();
+  // 끝낸 점검에 다시 들어오면 처음부터
+  if (view.key === 'checkup' && ui.lastView !== 'checkup' && ui.checkup?.step === 5) ui.checkup = null;
+  ui.lastView = view.key;
   applyTheme(s.settings.theme);
   document.title = view.key === 'home' ? '식단' : `${view.label} · 식단`;
   app.innerHTML = `
     <header class="topbar"><h1>${view.key === 'home' ? '이번 주 식단' : esc(view.label)}</h1>
-      <span class="today">${M.formatMonthDay(today())} (${M.DAYS.find((d) => d.key === M.dayKeyOf(today())).label})</span></header>
+      <span class="today">${M.formatMonthDay(today())} (${M.DAYS.find((d) => d.key === M.dayKeyOf(today())).label})</span>
+      <a href="#/settings" class="icon-btn gear ${view.key === 'settings' ? 'on' : ''}" aria-label="설정">${icon('settings')}</a></header>
     <main class="view view-${view.key}">${view.render(s)}</main>
-    <nav class="tabbar">${VIEWS.map((v) => `
+    <nav class="tabbar">${VIEWS.filter((v) => v.tab).map((v) => `
       <a href="#/${v.key}" class="${v.key === view.key ? 'on' : ''}" aria-label="${v.label}">${icon(v.key)}<span>${v.label}</span></a>`).join('')}
     </nav>`;
   bind[view.key]?.(s);
@@ -98,11 +154,16 @@ function renderHome(s) {
   const checkup = M.nextCheckup(t, s.settings.checkupDay);
   const checkupDays = M.daysBetween(t, checkup);
 
+  const dayKey = M.dayKeyOf(t);
   const todayCard = meals.length
     ? meals.map((m) => `<div class="meal"><b>${m.label}</b>${m.slot.dishes.length
-        ? m.slot.dishes.map((d) => `<span class="dish">${esc(d.name)}</span>`).join('')
+        ? m.slot.dishes.map((d) => `<button type="button" class="dish ${d.cookedAt ? 'done' : ''}" data-recipe="${start}|${M.slotKey(dayKey, m.key)}|${d.id}">${d.cookedAt ? icon('check') : ''}${esc(d.name)}</button>`).join('')
         : '<span class="muted">메뉴를 아직 안 정했어요</span>'}</div>`).join('')
+      + (meals.some((m) => m.slot.dishes.length) ? '<p class="muted small">메뉴를 누르면 레시피를 보고, 다 만들면 재고에서 빼요.</p>' : '')
     : '<p class="muted">오늘은 요리할 끼니가 없어요.</p>';
+  const target = K.checkupTarget(t, s.settings.checkupDay);
+  const done = s.settings.lastCheckup === target;
+  const shopLeft = s.shopping ? s.shopping.items.filter((i) => !i.checked).length : 0;
 
   const weekRows = M.weekDates(start).map((d) => {
     const cells = M.MEALS.map((m) => ({ m, slot: M.getSlot(week, M.slotKey(d.key, m.key)) }))
@@ -129,12 +190,16 @@ function renderHome(s) {
       <p class="muted small">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움</p>
       <ul class="week-list">${weekRows}</ul>
     </section>
+    ${s.shopping && s.shopping.items.length ? `<section class="card">
+      <div class="card-head"><h2>장보기 <small>${M.weekLabel(s.shopping.week)}</small></h2><a href="#/shop" class="link">목록</a></div>
+      <p>${shopLeft ? `살 것 ${shopLeft}개가 남았어요.` : '목록에 있는 것을 다 샀어요.'}</p>
+    </section>` : ''}
     <section class="card checkup">
-      <h2>정기점검</h2>
-      <p>${checkupDays === 0 ? '오늘이 점검일이에요.' : `다음 점검은 ${M.formatMonthDay(checkup)}(${M.DAYS.find((d) => d.key === s.settings.checkupDay).label}), ${checkupDays}일 뒤예요.`}
+      <h2>주간 점검</h2>
+      <p>${done ? `${M.weekLabel(target)} 식단은 점검을 마쳤어요.` : checkupDays === 0 ? '오늘이 점검일이에요.' : `다음 점검은 ${M.formatMonthDay(checkup)}(${M.DAYS.find((d) => d.key === s.settings.checkupDay).label}), ${checkupDays}일 뒤예요.`}
       메모함에 고를 메뉴가 ${waiting.length}개 있어요.</p>
-      <p class="muted small">AI가 식단을 짜 주는 주간 점검은 다음 단계에서 붙어요. 지금은 식단표에 직접 적을 수 있어요.</p>
-      <div class="row"><a class="btn ghost" href="#/memo">메모함</a><a class="btn ghost" href="#/plan">식단표 적기</a></div>
+      <p class="muted small">지난주 돌아보기, 냉장고 확인, 요리할 칸과 메모 고르기를 하면 AI가 ${M.weekLabel(target)} 식단 초안과 장보기 목록을 만들어요.</p>
+      <div class="row"><a class="btn" href="#/checkup">${done ? '다시 점검하기' : '점검 시작'}</a><a class="btn ghost" href="#/plan">식단표</a></div>
     </section>`;
 }
 
@@ -157,7 +222,7 @@ function renderFridge(s) {
         <button type="button" class="btn" id="quick-add">넣기</button>
         <button type="button" class="btn ghost" id="detail-add">${icon('plus')}자세히</button>
       </div>
-      <p class="muted small">쉼표나 줄바꿈으로 여러 개를 한 번에 넣어요. 기한을 안 쓰면 흔한 보관 기간으로 추정해 두고 '추정'으로 표시해요.</p>
+      <p class="muted small">${AI.hasKey(s.settings) ? '"어제 마트에서 삼겹살 600g이랑 애호박 두 개 샀어"처럼 말하듯 적어도 AI가 나눠 줘요.' : '쉼표나 줄바꿈으로 여러 개를 한 번에 넣어요.'} 기한을 안 쓰면 흔한 보관 기간으로 추정해 두고 '추정'으로 표시해요.</p>
     </section>
     <div class="seg" role="tablist">
       <button data-f="all" class="${ui.fridgeFilter === 'all' ? 'on' : ''}">전체 ${s.ingredients.length}</button>
@@ -174,18 +239,61 @@ function renderFridge(s) {
     }).join('') : `<li class="empty">${s.ingredients.length ? '맞는 재료가 없어요.' : '아직 적어 둔 재료가 없어요. 위에 한 줄로 써서 넣어 보세요.'}</li>`}</ul>`;
 }
 
+bind.home = () => {
+  document.querySelectorAll('[data-recipe]').forEach((b) => {
+    b.onclick = () => { const [st, key, id] = b.dataset.recipe.split('|'); openRecipe(st, key, id); };
+  });
+};
+
+function addIngredients(list, label) {
+  store.update((s) => {
+    let next = s.ingredients;
+    for (const ing of list) next = M.mergeIngredient(next, ing);
+    return { ...s, ingredients: next };
+  });
+  toast(label || `${list.length}개 넣었어요.`);
+}
+
+// AI 가 나눈 재료를 보여 주고 고른 것만 넣는다.
+function previewIngredients(items, loc) {
+  const t = today();
+  const ings = items.map((it) => M.makeIngredient({
+    name: it.name,
+    qty: it.qty,
+    unit: it.unit,
+    location: loc || it.location || undefined,
+    expiresAt: it.days != null ? M.addDays(t, it.days) : '',
+    expiryGuessed: it.days != null ? true : undefined,
+  }, t));
+  openDialog(`
+    <h2>이렇게 넣을까요?</h2>
+    <p class="muted small">AI가 나눈 결과예요. 뺄 것은 체크를 풀어 주세요. 양이나 기한은 넣은 뒤에도 고칠 수 있어요.</p>
+    <ul class="preview">${ings.map((ing, i) => `<li><label class="check"><input type="checkbox" name="pick" value="${i}" checked>
+      <span><b>${esc(ing.name)}</b> ${esc(M.formatQty(ing))}
+      <small class="muted">${M.LOCATIONS.find((l) => l.key === ing.location)?.label || ''} · ${ing.expiresAt ? `${M.formatMonthDay(ing.expiresAt)}까지(추정)` : '기한 없음'}</small></span></label></li>`).join('')}</ul>
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button><button type="button" class="btn" data-act="save">넣기</button></div>`,
+  (form, close) => {
+    form.querySelector('[data-act="save"]').onclick = () => {
+      const picked = new FormData(form).getAll('pick').map(Number);
+      if (!picked.length) return toast('넣을 재료를 골라 주세요.');
+      addIngredients(picked.map((i) => ings[i]));
+      close();
+    };
+  });
+}
+
 bind.fridge = () => {
-  $('#quick-add').onclick = () => {
+  $('#quick-add').onclick = async (e) => {
     const text = $('#quick').value;
-    const parsed = M.parseIngredientLine(text);
-    if (!parsed.length) return toast('재료를 적어 주세요.');
+    if (!text.trim()) return toast('재료를 적어 주세요.');
     const loc = $('#quick-loc').value;
-    store.update((s) => {
-      let list = s.ingredients;
-      for (const p of parsed) list = M.mergeIngredient(list, M.makeIngredient({ ...p, location: loc || undefined }, today()));
-      return { ...s, ingredients: list };
-    });
-    toast(`${parsed.length}개 넣었어요.`);
+    if (aiReady()) {
+      const items = await runAI(e.currentTarget, () => AI.parseIngredientsAI(store.get().settings, text, today()));
+      if (items) previewIngredients(items, loc);
+      return;
+    }
+    const parsed = M.parseIngredientLine(text);
+    addIngredients(parsed.map((p) => M.makeIngredient({ ...p, location: loc || undefined }, today())));
   };
   $('#detail-add').onclick = () => editIngredient(null);
   document.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { ui.fridgeFilter = b.dataset.f; render(); }; });
@@ -259,7 +367,7 @@ function renderPlan(s) {
         const key = M.slotKey(d.key, m.key);
         const slot = M.getSlot(week, key);
         return `<td><button class="cell ${slot.cook ? 'cook' : ''}" data-key="${key}" draggable="true" aria-label="${d.label} ${m.label}">
-          ${slot.dishes.length ? slot.dishes.map((x) => `<span>${esc(x.name)}</span>`).join('') : slot.cook ? '<em>+</em>' : '<em class="off">·</em>'}
+          ${slot.dishes.length ? slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.locked ? icon('lock', 'tiny') : ''}${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join('') : slot.cook ? '<em>+</em>' : '<em class="off">·</em>'}
         </button></td>`;
       }).join('')}
     </tr>`).join('');
@@ -269,7 +377,7 @@ function renderPlan(s) {
       <div><b>${M.weekLabel(start)}</b><small>${ui.weekOffset === 0 ? '이번 주' : ui.weekOffset === 1 ? '다음 주' : ui.weekOffset === -1 ? '지난주' : ''}</small></div>
       <button class="icon-btn" id="wk-next" aria-label="다음 주">${icon('right')}</button>
     </div>
-    <p class="muted small center">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움 · 칸을 눌러 메뉴를 적고, 끌어서 옮겨요.</p>
+    <p class="muted small center">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움 · 칸을 눌러 메뉴·레시피를 보고, 끌어서 옮겨요.</p>
     <table class="plan"><thead><tr><th></th>${meals.map((m) => `<th scope="col">${m.label}</th>`).join('')}</tr></thead>
       <tbody>${rows}</tbody></table>
     ${ui.weekOffset !== 0 ? '<div class="row center"><button class="btn ghost" id="wk-now">이번 주로</button></div>' : ''}`;
@@ -307,14 +415,28 @@ function slotName(key) {
 function editSlot(start, key) {
   const s = store.get();
   const slot = M.getSlot(M.getWeek(s, start), key);
+  const servings = K.slotServings(s, slot);
   const waiting = s.memos.filter((m) => m.status === 'waiting');
   const others = M.DAYS.flatMap((d) => M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key)).map((m) => M.slotKey(d.key, m.key))).filter((k) => k !== key);
+  const info = (d) => [K.ROLES[d.role], d.minutes ? `${d.minutes}분` : '', d.cookedAt ? `${M.formatMonthDay(d.cookedAt)} 만듦` : '', d.rating === 'good' ? '좋았어요' : d.rating === 'bad' ? '별로였어요' : ''].filter(Boolean).join(' · ');
   openDialog(`
     <h2>${slotName(key)} <small>${M.weekLabel(start)}</small></h2>
     <label class="check"><input type="checkbox" name="cook" ${slot.cook ? 'checked' : ''}> 이 끼니에 요리해요</label>
-    <label>메뉴 <small class="muted">한 줄에 하나</small><textarea name="dishes" rows="4" placeholder="김치찌개&#10;계란말이">${esc(slot.dishes.map((d) => d.name).join('\n'))}</textarea></label>
-    ${waiting.length ? `<div class="pick"><p class="small muted">메모함에서 넣기</p><div class="chips">${waiting.map((m) => `<button type="button" class="chip add" data-memo="${m.id}">${icon('plus')}${esc(m.title)}</button>`).join('')}</div></div>` : ''}
-    <label>다른 칸과 바꾸기<select name="swap"><option value="">바꾸지 않음</option>${others.map((k) => `<option value="${k}">${slotName(k)}</option>`).join('')}</select></label>
+    ${slot.dishes.length ? `<ul class="dish-list">${slot.dishes.map((d) => `<li class="${d.cookedAt ? 'done' : ''}">
+      <div><b>${esc(d.name)}</b>${info(d) ? `<small class="muted">${esc(info(d))}</small>` : ''}</div>
+      <div class="row"><button type="button" class="btn small" data-recipe="${d.id}">레시피</button>
+      <button type="button" class="btn ghost small ${d.locked ? 'on' : ''}" data-lock="${d.id}" aria-pressed="${d.locked ? 'true' : 'false'}">${icon('lock')}${d.locked ? '고정됨' : '고정'}</button></div></li>`).join('')}</ul>` : ''}
+    <label>메뉴 <small class="muted">한 줄에 하나</small><textarea name="dishes" rows="3" placeholder="김치찌개&#10;계란말이">${esc(slot.dishes.map((d) => d.name).join('\n'))}</textarea></label>
+    ${waiting.length ? `<div class="pick"><p class="small muted">메모함에서 넣기</p><div class="chips">${waiting.map((m) => `<button type="button" class="chip add" data-memo="${m.id}">${icon('plus')}${esc(m.dish || m.title)}</button>`).join('')}</div></div>` : ''}
+    <div class="grid2">
+      <label>이 끼니 인원<input name="servings" type="number" min="1" max="20" value="${servings}"></label>
+      <label>다른 칸과 바꾸기<select name="swap"><option value="">바꾸지 않음</option>${others.map((k) => `<option value="${k}">${slotName(k)}</option>`).join('')}</select></label>
+    </div>
+    <div class="ai-box">
+      <label>AI로 다른 메뉴 받기 <small class="muted">바라는 것이 있으면 적어요</small><input name="wish" placeholder="매콤한 거, 생선 요리, 15분 안에"></label>
+      <button type="button" class="btn ghost" data-act="reroll">${icon('spark')}다른 메뉴로 바꾸기</button>
+      <p class="muted small">고정한 요리는 그대로 두고 나머지만 바꿔요.</p>
+    </div>
     <div class="row end">
       <button value="cancel" class="btn ghost">닫기</button>
       <button type="button" class="btn" data-act="save">저장</button>
@@ -324,31 +446,148 @@ function editSlot(start, key) {
       b.onclick = () => {
         const memo = s.memos.find((m) => m.id === b.dataset.memo);
         const ta = form.elements.dishes;
-        ta.value = (ta.value.trim() ? `${ta.value.trim()}\n` : '') + memo.title;
+        ta.value = (ta.value.trim() ? `${ta.value.trim()}\n` : '') + (memo.dish || memo.title);
         form.elements.cook.checked = true;
         picked.add(memo.id);
         b.disabled = true;
       };
     });
-    form.querySelector('[data-act="save"]').onclick = () => {
+    form.querySelectorAll('[data-lock]').forEach((b) => {
+      b.onclick = () => {
+        store.update((st) => K.toggleLock(st, start, key, b.dataset.lock));
+        const on = K.findDish(store.get(), start, key, b.dataset.lock)?.locked;
+        b.classList.toggle('on', !!on);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.innerHTML = `${icon('lock')}${on ? '고정됨' : '고정'}`;
+      };
+    });
+    // 적은 내용을 저장한다. 닫지 않고 다른 일을 할 때도 쓴다.
+    const save = () => {
       const f = new FormData(form);
       const names = String(f.get('dishes') || '').split('\n').map((x) => x.trim()).filter(Boolean);
-      const prev = slot.dishes;
+      const cur = M.getSlot(M.getWeek(store.get(), start), key).dishes;
       const dishes = names.map((name) => {
-        const keep = prev.find((d) => d.name === name);
+        const keep = cur.find((d) => d.name === name);
         if (keep) return keep;
-        const memo = s.memos.find((m) => picked.has(m.id) && m.title === name);
+        const memo = s.memos.find((m) => picked.has(m.id) && (m.dish || m.title) === name);
         return { id: M.uid('dish'), name, ...(memo ? { memoId: memo.id } : {}) };
       });
+      const n = Math.max(1, Math.round(Number(f.get('servings')) || 1));
       store.update((st) => {
-        let next = M.setSlot(st, start, key, { cook: f.get('cook') === 'on' || dishes.length > 0, dishes });
+        let next = M.setSlot(st, start, key, {
+          cook: f.get('cook') === 'on' || dishes.length > 0,
+          dishes,
+          ...(n !== st.settings.people || slot.servings ? { servings: n } : {}),
+        });
         next = { ...next, memos: next.memos.map((m) => (picked.has(m.id) && dishes.some((d) => d.memoId === m.id) ? { ...m, status: 'planned' } : m)) };
         const swap = f.get('swap');
         if (swap) next = M.swapSlots(next, start, key, swap);
         return next;
       });
+      return f.get('swap');
+    };
+    form.querySelectorAll('[data-recipe]').forEach((b) => {
+      b.onclick = () => openRecipe(start, key, b.dataset.recipe);
+    });
+    form.querySelector('[data-act="reroll"]').onclick = async (e) => {
+      if (save()) {
+        close();
+        return toast('칸을 바꿔서 저장했어요. 바뀐 칸을 다시 눌러 주세요.');
+      }
+      const wish = String(form.elements.wish.value || '').trim();
+      const draft = await runAI(e.currentTarget, () => AI.rerollSlotAI(store.get(), start, key, wish, today()));
+      if (!draft) return;
+      store.update((st) => K.applyDraft(st, start, draft, [key]));
+      editSlot(start, key);
+      toast(`${slotName(key)} 메뉴를 바꿨어요.`);
+    };
+    form.querySelector('[data-act="save"]').onclick = () => {
+      save();
       close();
     };
+  });
+}
+
+// ---------- 레시피 ----------
+
+const HAVE_LABEL = { yes: '집에 있음', some: '조금 모자람', no: '사야 함', staple: '기본 양념' };
+
+function openRecipe(start, key, dishId, opts = {}) {
+  const t = today();
+  let s = store.get();
+  const dish = K.findDish(s, start, key, dishId);
+  if (!dish) return;
+  let recipe = dish.recipeId ? s.recipes[dish.recipeId] : null;
+  if (!recipe) {
+    const old = K.findRecipeByName(s, dish.name);
+    if (old) {
+      store.update((st) => K.attachRecipe(st, start, key, dishId, old).state);
+      s = store.get();
+      recipe = old;
+    }
+  }
+  const slot = M.getSlot(M.getWeek(s, start), key);
+  const servings = opts.servings || K.slotServings(s, slot);
+  const list = recipe
+    ? K.markHave(s, recipe.ingredients.map((i) => ({ ...i, qty: i.qty == null ? null : Math.round((i.qty * servings) / (recipe.servings || servings) * 100) / 100 })), t)
+    : K.markHave(s, K.dishIngredients(s, dish, servings), t);
+  const need = list.filter((i) => i.have === 'no' || i.have === 'some').length;
+  openDialog(`
+    <h2>${esc(dish.name)} <small>${slotName(key)}</small></h2>
+    ${opts.notice ? `<p class="notice">${esc(opts.notice)}</p>` : ''}
+    <div class="row between">
+      <div class="stepper"><button type="button" class="icon-btn" data-srv="-1" aria-label="한 인분 줄이기">−</button><b>${servings}인분</b><button type="button" class="icon-btn" data-srv="1" aria-label="한 인분 늘리기">+</button></div>
+      <span class="muted small">${recipe?.minutes || dish.minutes ? `${recipe?.minutes || dish.minutes}분` : ''}</span>
+    </div>
+    ${list.length ? `<h3>재료 ${need ? `<small class="muted">${need}개는 사야 해요</small>` : ''}</h3>
+    <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>`
+    : '<p class="muted">아직 재료를 몰라요. 레시피를 만들면 재료와 순서가 나와요.</p>'}
+    ${recipe?.substitutes?.length ? `<h3>없으면 이걸로</h3><ul class="plain">${recipe.substitutes.map((x) => `<li>${esc(x.missing)} 대신 ${esc(x.use)}</li>`).join('')}</ul>` : ''}
+    ${recipe ? `<h3>만드는 순서</h3><ol class="steps">${recipe.steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+    ${recipe?.tips?.length ? `<h3>요령</h3><ul class="plain">${recipe.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+    ${recipe?.source && /^https?:\/\//.test(recipe.source) ? `<p><a href="${esc(recipe.source)}" target="_blank" rel="noopener">메모에 남긴 원래 링크 보기</a></p>` : ''}
+    ${recipe ? '<p class="muted small">AI가 만든 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.</p>' : ''}
+    ${dish.cookedAt ? `<div class="rate"><span>${M.formatMonthDay(dish.cookedAt)}에 만들었어요. 어땠어요?</span>
+      <div class="row"><button type="button" class="chip ${dish.rating === 'good' ? 'on' : ''}" data-rate="good">좋았어요</button><button type="button" class="chip ${dish.rating === 'bad' ? 'on' : ''}" data-rate="bad">별로였어요</button></div></div>` : ''}
+    <div class="row end wrap">
+      <button value="cancel" class="btn ghost">닫기</button>
+      <button type="button" class="btn ghost" data-act="gen">${icon('spark')}${recipe ? '레시피 다시 만들기' : 'AI 레시피 만들기'}</button>
+      ${dish.cookedAt
+        ? '<button type="button" class="btn ghost" data-act="uncook">완료 취소</button>'
+        : `<button type="button" class="btn" data-act="cook">${icon('check')}요리 완료</button>`}
+    </div>`, (form) => {
+    form.querySelectorAll('[data-srv]').forEach((b) => {
+      b.onclick = () => openRecipe(start, key, dishId, { servings: Math.max(1, servings + Number(b.dataset.srv)) });
+    });
+    form.querySelectorAll('[data-rate]').forEach((b) => {
+      b.onclick = () => {
+        store.update((st) => K.rateDish(st, start, key, dishId, b.dataset.rate));
+        openRecipe(start, key, dishId, { servings: opts.servings });
+      };
+    });
+    form.querySelector('[data-act="gen"]').onclick = async (e) => {
+      const made = await runAI(e.currentTarget, () => AI.recipeAI(store.get(), dish, servings, today()));
+      if (!made) return;
+      store.update((st) => K.attachRecipe(st, start, key, dishId, made).state);
+      openRecipe(start, key, dishId, { servings: opts.servings });
+    };
+    form.querySelector('[data-act="cook"]')?.addEventListener('click', () => {
+      let result;
+      store.update((st) => {
+        result = K.cookDish(st, start, key, dishId, today(), servings);
+        return result.state;
+      });
+      const parts = [];
+      if (result.used.length) parts.push(`재고에서 뺐어요: ${result.used.join(', ')}.`);
+      if (result.unknown.length) parts.push(`양을 몰라 그대로 둔 것: ${result.unknown.join(', ')}.`);
+      if (result.missing.length) parts.push(`냉장고에 없거나 모자랐던 것: ${result.missing.join(', ')}.`);
+      if (!parts.length) parts.push('뺄 재료 정보가 없어 완료 표시만 했어요.');
+      openRecipe(start, key, dishId, { servings: opts.servings, notice: parts.join(' ') });
+    });
+    form.querySelector('[data-act="uncook"]')?.addEventListener('click', () => {
+      store.update((st) => K.uncookDish(st, start, key, dishId));
+      openRecipe(start, key, dishId, { servings: opts.servings, notice: '완료 표시만 풀었어요. 이미 뺀 재고는 냉장고에서 고쳐 주세요.' });
+    });
   });
 }
 
@@ -374,11 +613,14 @@ function renderMemo(s) {
         ${m.youtubeId ? `<a class="thumb" href="${esc(m.links[0])}" target="_blank" rel="noopener"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${encodeURIComponent(m.youtubeId)}/mqdefault.jpg">${icon('play', 'play')}</a>` : ''}
         <div class="body">
           <b>${esc(m.title)}</b>
+          ${m.dish && m.dish !== m.title ? `<span class="small">요리: ${esc(m.dish)}</span>` : ''}
+          ${m.ingredients?.length ? `<span class="small muted">주재료: ${esc(m.ingredients.join(', '))}</span>` : ''}
           ${m.links.filter((l) => !m.youtubeId || l !== m.links[0]).map((l) => `<a class="small" href="${esc(l)}" target="_blank" rel="noopener">${esc(l.length > 40 ? `${l.slice(0, 40)}…` : l)}</a>`).join('')}
           <div class="row">
             <select data-status="${m.id}" aria-label="상태">${M.MEMO_STATUS.map((st) => `<option value="${st.key}" ${st.key === m.status ? 'selected' : ''}>${st.label}</option>`).join('')}</select>
             ${m.status === 'waiting' ? `<button type="button" class="btn small" data-plan="${m.id}">식단에 넣기</button>` : ''}
             <button type="button" class="btn ghost small" data-edit="${m.id}">고치기</button>
+            ${AI.hasKey(s.settings) && m.status === 'waiting' ? `<button type="button" class="btn ghost small" data-sum="${m.id}">${icon('spark')}${m.dish ? '다시 정리' : 'AI 정리'}</button>` : ''}
           </div>
         </div>
       </li>`).join('') : `<li class="empty">${s.memos.length ? '이 상태의 메모가 없어요.' : '먹고 싶은 메뉴나 유튜브에서 본 요리를 아무 때나 적어 두세요.'}</li>`}</ul>`;
@@ -394,7 +636,10 @@ bind.memo = () => {
     ui.memoFilter = 'waiting';
     store.update((s) => ({ ...s, memos: [memo, ...s.memos] }));
     toast('메모함에 넣었어요.');
+    // 키가 있으면 요리 이름과 주재료를 뒤에서 뽑아 둔다(실패해도 메모는 남음).
+    if (aiReady()) summarizeMemo(memo.id, null);
   };
+  document.querySelectorAll('[data-sum]').forEach((b) => { b.onclick = (e) => summarizeMemo(b.dataset.sum, e.currentTarget); });
   document.querySelectorAll('.seg button').forEach((b) => { b.onclick = () => { ui.memoFilter = b.dataset.f; render(); }; });
   document.querySelectorAll('[data-status]').forEach((sel) => {
     sel.onchange = () => store.update((s) => ({ ...s, memos: s.memos.map((m) => (m.id === sel.dataset.status ? { ...m, status: sel.value } : m)) }));
@@ -402,6 +647,24 @@ bind.memo = () => {
   document.querySelectorAll('[data-plan]').forEach((b) => { b.onclick = () => planMemo(b.dataset.plan); });
   document.querySelectorAll('[data-edit]').forEach((b) => { b.onclick = () => editMemo(b.dataset.edit); });
 };
+
+async function summarizeMemo(memoId, btn) {
+  const memo = store.get().memos.find((m) => m.id === memoId);
+  if (!memo) return;
+  const work = async () => {
+    const title = memo.youtubeId ? await AI.youtubeTitle(memo.links[0]) : '';
+    return { ...(await AI.memoInfoAI(store.get().settings, memo, title)), videoTitle: title };
+  };
+  const info = btn ? await runAI(btn, work) : await work().catch(() => null);
+  if (!info) return;
+  store.update((s) => ({
+    ...s,
+    memos: s.memos.map((m) => (m.id === memoId
+      ? { ...m, dish: info.dish, ingredients: info.ingredients, ...(info.videoTitle ? { videoTitle: info.videoTitle } : {}), ...(m.title === '유튜브 영상' ? { title: info.dish } : {}) }
+      : m)),
+  }));
+  if (btn) toast(`"${info.dish}"(으)로 정리했어요.`);
+}
 
 function planMemo(memoId) {
   const s = store.get();
@@ -459,6 +722,223 @@ function editMemo(memoId) {
   });
 }
 
+// ---------- 장보기 ----------
+
+function shopWeekOf(s) {
+  return ui.shopWeek || s.shopping?.week || M.weekStart(today());
+}
+
+function renderShop(s) {
+  const week = shopWeekOf(s);
+  const thisWeek = M.weekStart(today());
+  const has = s.shopping && s.shopping.week === week;
+  const items = has ? s.shopping.items : [];
+  const checked = items.filter((i) => i.checked).length;
+  const unknown = K.weekDishes(s, week)
+    .filter((x) => M.getSlot(M.getWeek(s, week), x.key).cook && !x.dish.cookedAt)
+    .filter((x) => !K.dishIngredients(s, x.dish, 1).length)
+    .map((x) => x.dish.name);
+  const groups = [...K.SECTIONS.map((g) => g.key), 'etc']
+    .map((key) => ({ key, items: items.filter((i) => (i.section || 'etc') === key) }))
+    .filter((g) => g.items.length);
+  return `
+    <div class="seg">
+      ${[thisWeek, M.addDays(thisWeek, 7)].map((w, i) => `<button data-week="${w}" class="${w === week ? 'on' : ''}">${i ? '다음 주' : '이번 주'} ${M.weekLabel(w)}</button>`).join('')}
+    </div>
+    <section class="card">
+      <p class="small">${has ? `식단표에서 아직 안 만든 요리의 재료를 모으고, 냉장고에 있는 만큼 뺐어요. 식단을 바꿨으면 다시 계산해 주세요.` : '이 주 장보기 목록이 아직 없어요. 식단표에 메뉴를 넣고 계산해 보세요.'}</p>
+      ${unknown.length ? `<p class="muted small">재료를 몰라 빠진 메뉴: ${esc(unknown.join(', '))}. 레시피를 만들면 들어가요.</p>` : ''}
+      <div class="row"><button type="button" class="btn" id="shop-calc">식단표로 ${has ? '다시 ' : ''}계산</button>${items.length ? '<button type="button" class="btn ghost" id="shop-copy">목록 복사</button>' : ''}</div>
+    </section>
+    <div class="row add-line"><input id="shop-text" placeholder="더 살 것: 우유 1개, 키친타월"><button type="button" class="btn ghost" id="shop-add">${icon('plus')}더하기</button></div>
+    ${groups.length ? groups.map((g) => `
+      <section class="card shop-group"><h3>${K.sectionLabel(g.key)}</h3>
+        <ul class="shop-list">${g.items.map((i) => `<li class="${i.checked ? 'checked' : ''}">
+          <label class="check"><input type="checkbox" data-buy="${i.id}" ${i.checked ? 'checked' : ''}>
+            <span><b>${esc(i.name)}</b> ${i.qty != null ? `<small>${esc(M.formatQty(i))}</small>` : ''}
+            ${i.dishes?.length || i.have ? `<small class="muted sub">${esc([i.dishes?.length ? i.dishes.join(', ') : '', i.have ? `집에 ${i.have}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</span></label>
+          <button type="button" class="icon-btn" data-del="${i.id}" aria-label="${esc(i.name)} 빼기">×</button></li>`).join('')}</ul>
+      </section>`).join('') : `<p class="empty">${has ? '살 것이 없어요. 냉장고에 다 있어요.' : ''}</p>`}
+    ${checked ? `<div class="row center"><button type="button" class="btn" id="shop-stock">${icon('fridge')}체크한 ${checked}개 냉장고에 넣기</button></div>` : ''}`;
+}
+
+bind.shop = (s) => {
+  const week = shopWeekOf(s);
+  document.querySelectorAll('[data-week]').forEach((b) => { b.onclick = () => { ui.shopWeek = b.dataset.week; render(); }; });
+  $('#shop-calc').onclick = () => {
+    store.update((st) => K.refreshShopping(M.ensureWeek(st, week), week, today()));
+    toast('장보기 목록을 새로 계산했어요.');
+  };
+  $('#shop-copy')?.addEventListener('click', async () => {
+    const st = store.get();
+    const text = [...K.SECTIONS.map((g) => g.key), 'etc'].map((key) => {
+      const its = st.shopping.items.filter((i) => (i.section || 'etc') === key && !i.checked);
+      return its.length ? `[${K.sectionLabel(key)}]\n${its.map((i) => `- ${i.name}${i.qty != null ? ` ${M.formatQty(i)}` : ''}`).join('\n')}` : '';
+    }).filter(Boolean).join('\n\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      toast('목록을 복사했어요.');
+    } catch {
+      toast('복사하지 못했어요.');
+    }
+  });
+  $('#shop-add').onclick = () => {
+    const text = $('#shop-text').value;
+    if (!text.trim()) return toast('살 것을 적어 주세요.');
+    store.update((st) => {
+      const base = st.shopping && st.shopping.week === week ? st : { ...st, shopping: { week, items: [] } };
+      return K.addShoppingItem(base, text, week);
+    });
+  };
+  document.querySelectorAll('[data-buy]').forEach((c) => {
+    c.onchange = () => store.update((st) => ({ ...st, shopping: { ...st.shopping, items: st.shopping.items.map((i) => (i.id === c.dataset.buy ? { ...i, checked: c.checked } : i)) } }));
+  });
+  document.querySelectorAll('[data-del]').forEach((b) => {
+    b.onclick = () => store.update((st) => ({ ...st, shopping: { ...st.shopping, items: st.shopping.items.filter((i) => i.id !== b.dataset.del) } }));
+  });
+  $('#shop-stock')?.addEventListener('click', () => {
+    let count = 0;
+    store.update((st) => {
+      const r = K.stockChecked(st, today());
+      count = r.count;
+      return r.state;
+    });
+    toast(`${count}개를 냉장고에 넣었어요. 기한은 추정값이에요.`, 3000);
+  });
+};
+
+// ---------- 주간 점검 ----------
+
+const CHECKUP_STEPS = ['지난주 돌아보기', '냉장고 확인', '요리할 칸', '먹고 싶은 메뉴', 'AI 식단 초안', '끝'];
+
+function checkupState(s) {
+  const target = K.checkupTarget(today(), s.settings.checkupDay);
+  if (!ui.checkup || ui.checkup.target !== target) {
+    ui.checkup = { step: 0, target, keys: K.cookKeys(s, target), memoIds: [], carry: [], carried: false, draft: null };
+  }
+  return ui.checkup;
+}
+
+function renderCheckup(s) {
+  const c = checkupState(s);
+  const t = today();
+  const review = M.addDays(c.target, -7);
+  let body = '';
+  if (c.step === 0) {
+    const list = K.weekDishes(s, review).filter((x) => M.getSlot(M.getWeek(s, review), x.key).cook);
+    body = `<p>${M.weekLabel(review)}에 먹은 메뉴를 돌아봐요. 평가는 다음 식단을 짤 때 써요.</p>
+      ${list.length ? `<ul class="review">${list.map((x) => `<li>
+        <div><small class="muted">${x.day.label} ${x.meal.label}</small> <b>${esc(x.dish.name)}</b>${x.dish.cookedAt ? ' <small class="muted">만듦</small>' : ''}</div>
+        <div class="row"><button type="button" class="chip ${x.dish.rating === 'good' ? 'on' : ''}" data-rate="${x.key}|${x.dish.id}|good">좋았어요</button>
+        <button type="button" class="chip ${x.dish.rating === 'bad' ? 'on' : ''}" data-rate="${x.key}|${x.dish.id}|bad">별로였어요</button>
+        ${!x.dish.cookedAt ? `<label class="check small"><input type="checkbox" data-carry="${esc(x.dish.name)}" ${c.carry.includes(x.dish.name) ? 'checked' : ''} ${c.carried ? 'disabled' : ''}> 못 먹었어요, 메모함에 다시</label>` : ''}</div></li>`).join('')}</ul>`
+        : '<p class="muted">지난주에 적어 둔 메뉴가 없어요. 다음으로 넘어가세요.</p>'}`;
+  } else if (c.step === 1) {
+    const list = M.sortByExpiry(s.ingredients, t);
+    body = `<p>다 쓴 재료는 빼 주세요. 새로 산 것은 <a href="#/fridge">냉장고</a>에서 넣을 수 있어요. 기한이 가까운 재료를 AI가 먼저 써요.</p>
+      ${list.length ? `<ul class="items">${list.map((i) => { const st = M.expiryStatus(i, t); return `<li class="row between"><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small> <span class="exp ${st.level}">${st.label}</span></span><button type="button" class="btn ghost small" data-used="${i.id}">다 썼어요</button></li>`; }).join('')}</ul>`
+        : '<p class="muted">냉장고가 비어 있어요. 재료를 적어 두면 AI가 있는 재료로 식단을 짜요.</p>'}`;
+  } else if (c.step === 2) {
+    const meals = M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key));
+    body = `<p>${M.weekLabel(c.target)}에 요리할 끼니를 골라요. 고른 칸만 AI가 채워요.</p>
+      <table class="slotpick"><thead><tr><th></th>${meals.map((m) => `<th>${m.label}</th>`).join('')}</tr></thead><tbody>
+      ${M.DAYS.map((d, i) => `<tr><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''}></td>`; }).join('')}</tr>`).join('')}
+      </tbody></table>
+      <p class="muted small">요리할 칸 ${c.keys.length}개 · 끼니별 인원은 식단표에서 칸을 눌러 바꿔요(기본 ${s.settings.people}명).</p>`;
+  } else if (c.step === 3) {
+    const waiting = s.memos.filter((m) => m.status === 'waiting');
+    body = `<p>이번 식단에 꼭 넣을 메뉴를 메모함에서 골라요.</p>
+      ${waiting.length ? `<ul class="plain picks">${waiting.map((m) => `<li><label class="check"><input type="checkbox" data-pick="${m.id}" ${c.memoIds.includes(m.id) ? 'checked' : ''}> ${esc(m.dish || m.title)}${m.carried ? ' <small class="muted">지난주에서 넘어옴</small>' : ''}</label></li>`).join('')}</ul>`
+        : '<p class="muted">메모함에 기다리는 메뉴가 없어요.</p>'}`;
+  } else if (c.step === 4) {
+    if (!AI.hasKey(s.settings)) {
+      body = `<p>AI 키가 없어서 식단 초안은 만들 수 없어요. <a href="#/settings">설정</a>에서 키를 넣으면 돼요.</p>
+        <p class="muted small">지금은 고른 칸만 식단표에 표시하고 메뉴는 직접 적을 수 있어요.</p>
+        <div class="row"><button type="button" class="btn" id="ck-manual">칸만 정하고 끝내기</button></div>`;
+    } else if (!c.draft) {
+      body = `<p>요리할 칸 ${c.keys.length}개, 꼭 넣을 메뉴 ${c.memoIds.length}개로 식단 초안을 짜요. 냉장고에서 기한이 가까운 재료를 먼저 쓰고, 재료를 여러 끼니에 나눠 쓰게 해요.</p>
+        <div class="row center"><button type="button" class="btn big" id="ck-draft">${icon('spark')}AI로 식단 짜기</button></div>`;
+    } else {
+      body = `${c.draft.note ? `<p class="notice">${esc(c.draft.note)}</p>` : ''}
+        <ul class="draft">${c.draft.slots.map((x) => `<li><small class="muted">${slotName(x.slot)}</small>
+          <div>${x.dishes.map((d) => `<span class="dish-chip">${esc(d.name)}${d.role ? ` <small>${K.ROLES[d.role]}</small>` : ''}${d.minutes ? ` <small>${d.minutes}분</small>` : ''}${d.memoId ? ' <small>메모</small>' : ''}</span>`).join('')}</div></li>`).join('')}</ul>
+        <p class="muted small">넣으면 고른 칸에 있던 메뉴는 고정한 것만 남고 바뀌어요. 넣은 뒤에도 칸마다 고정하거나 다른 메뉴로 바꿀 수 있어요.</p>
+        <div class="row center"><button type="button" class="btn ghost" id="ck-draft">${icon('spark')}다시 짜기</button><button type="button" class="btn" id="ck-apply">식단표에 넣기</button></div>`;
+    }
+  } else {
+    const left = s.shopping && s.shopping.week === c.target ? s.shopping.items.length : 0;
+    body = `<p class="notice">${M.weekLabel(c.target)} 식단을 식단표에 넣었어요.${left ? ` 장볼 것이 ${left}개예요.` : ''}</p>
+      <p class="small">식단표에서 칸을 누르면 레시피를 보고, 고정하거나 AI로 다른 메뉴로 바꿀 수 있어요. 요리를 마치면 레시피 창의 '요리 완료'로 재고에서 빼요.</p>
+      <div class="row center"><button type="button" class="btn ghost" id="ck-plan">식단표 보기</button><a class="btn" href="#/shop" id="ck-shop">장보기 목록</a></div>`;
+  }
+  return `
+    <ol class="steps-bar">${CHECKUP_STEPS.map((name, i) => `<li class="${i === c.step ? 'on' : i < c.step ? 'done' : ''}"><span>${i + 1}</span><em>${name}</em></li>`).join('')}</ol>
+    <section class="card"><h2>${c.step + 1}. ${CHECKUP_STEPS[c.step]} <small>${M.weekLabel(c.target)} 식단</small></h2>${body}</section>
+    ${c.step < 5 ? `<div class="row between">
+      <button type="button" class="btn ghost" id="ck-prev" ${c.step === 0 ? 'disabled' : ''}>이전</button>
+      ${c.step < 4 ? `<button type="button" class="btn" id="ck-next" ${c.step === 2 && !c.keys.length ? 'disabled' : ''}>다음</button>` : ''}
+    </div>` : ''}`;
+}
+
+bind.checkup = (s) => {
+  const c = checkupState(s);
+  const review = M.addDays(c.target, -7);
+  const go = (step) => { c.step = step; render(); window.scrollTo?.(0, 0); };
+  $('#ck-prev')?.addEventListener('click', () => go(Math.max(0, c.step - 1)));
+  $('#ck-next')?.addEventListener('click', () => {
+    if (c.step === 0 && c.carry.length && !c.carried) {
+      c.carried = true;
+      store.update((st) => K.carryOver(st, c.carry));
+      toast(`${c.carry.length}개를 메모함에 다시 넣었어요.`);
+    }
+    go(c.step + 1);
+  });
+  document.querySelectorAll('[data-rate]').forEach((b) => {
+    b.onclick = () => { const [key, id, r] = b.dataset.rate.split('|'); store.update((st) => K.rateDish(st, review, key, id, r)); };
+  });
+  document.querySelectorAll('[data-carry]').forEach((cb) => {
+    cb.onchange = () => { c.carry = cb.checked ? [...c.carry, cb.dataset.carry] : c.carry.filter((n) => n !== cb.dataset.carry); };
+  });
+  document.querySelectorAll('[data-used]').forEach((b) => {
+    b.onclick = () => store.update((st) => ({ ...st, ingredients: st.ingredients.filter((i) => i.id !== b.dataset.used) }));
+  });
+  document.querySelectorAll('[data-slot]').forEach((cb) => {
+    cb.onchange = () => {
+      c.keys = cb.checked ? [...c.keys, cb.dataset.slot] : c.keys.filter((k) => k !== cb.dataset.slot);
+      c.draft = null;
+      render();
+    };
+  });
+  document.querySelectorAll('[data-pick]').forEach((cb) => {
+    cb.onchange = () => { c.memoIds = cb.checked ? [...c.memoIds, cb.dataset.pick] : c.memoIds.filter((k) => k !== cb.dataset.pick); c.draft = null; };
+  });
+  $('#ck-draft')?.addEventListener('click', async (e) => {
+    const order = M.DAYS.flatMap((d) => M.MEALS.map((m) => M.slotKey(d.key, m.key)));
+    const keys = [...c.keys].sort((a, b) => order.indexOf(a) - order.indexOf(b));
+    const draft = await runAI(e.currentTarget, () => AI.draftWeekAI(M.ensureWeek(store.get(), c.target), c.target, keys, c.memoIds, today()));
+    if (!draft) return;
+    c.draft = draft;
+    render();
+  });
+  const finish = (withDraft) => {
+    store.update((st) => {
+      let n = M.ensureWeek(st, c.target);
+      n = K.setCookSlots(n, c.target, c.keys);
+      if (withDraft) n = K.applyDraft(n, c.target, c.draft, c.keys);
+      n = K.refreshShopping(n, c.target, today());
+      return { ...n, settings: { ...n.settings, lastCheckup: c.target } };
+    });
+    ui.shopWeek = c.target;
+    go(5);
+  };
+  $('#ck-apply')?.addEventListener('click', () => finish(true));
+  $('#ck-manual')?.addEventListener('click', () => finish(false));
+  $('#ck-plan')?.addEventListener('click', () => {
+    ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), c.target) / 7);
+    location.hash = '#/plan';
+  });
+};
+
 // ---------- 설정 ----------
 
 const STYLE_LABELS = { simple: '메인 하나 + 반찬 하나', school: '밥·국·반찬 (급식형)', bowl: '한 그릇 요리' };
@@ -491,8 +971,10 @@ function renderSettings(s) {
 
       <h2>AI</h2>
       <label>AI 회사<select name="aiProvider"><option value="gemini" ${st.aiProvider === 'gemini' ? 'selected' : ''}>Google Gemini</option><option value="claude" ${st.aiProvider === 'claude' ? 'selected' : ''}>Anthropic Claude</option></select></label>
-      <label>API 키<input name="aiKey" type="password" autocomplete="off" value="${esc(st.aiKey)}" placeholder="다음 단계 AI 기능에서 써요"></label>
-      <p class="muted small">키는 이 기기에만 저장되고 백업 파일에는 기본으로 빠져요.</p>
+      <label>API 키<input name="aiKey" type="password" autocomplete="off" value="${esc(st.aiKey)}" placeholder="키를 붙여 넣으세요"></label>
+      <label>모델 <small class="muted">비우면 기본: Gemini ${AI.PROVIDERS.gemini.defaultModel}, Claude ${AI.PROVIDERS.claude.defaultModel}</small><input name="aiModel" autocomplete="off" value="${esc(st.aiModel || '')}"></label>
+      <p class="muted small">Gemini 키는 Google AI Studio(aistudio.google.com/apikey)에서 구글 계정으로 무료로 만들 수 있어요. Claude 키는 Anthropic Console에서 만들고 쓴 만큼 돈이 나가요. 키는 이 기기에만 저장되고 백업 파일에는 빠져요.</p>
+      <div class="row"><button type="button" class="btn ghost" id="ai-test">${icon('spark')}AI 연결 시험</button></div>
 
       <h2>화면</h2>
       <label>테마<select name="theme"><option value="auto" ${st.theme === 'auto' ? 'selected' : ''}>기기 설정 따르기</option><option value="light" ${st.theme === 'light' ? 'selected' : ''}>밝게</option><option value="dark" ${st.theme === 'dark' ? 'selected' : ''}>어둡게</option></select></label>
@@ -507,7 +989,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.1 · 1단계</p>`;
+    <p class="muted small center">식단 v0.2 · 2단계</p>`;
 }
 
 bind.settings = () => {
@@ -532,10 +1014,29 @@ bind.settings = () => {
         staples: list(f.get('staples')),
         aiProvider: f.get('aiProvider'),
         aiKey: String(f.get('aiKey') || '').trim(),
+        aiModel: String(f.get('aiModel') || '').trim(),
         theme: f.get('theme'),
       },
     }));
     toast('저장했어요.');
+  };
+  $('#ai-test').onclick = async (e) => {
+    const f = new FormData($('#settings'));
+    const trial = { ...store.get().settings, aiProvider: f.get('aiProvider'), aiKey: String(f.get('aiKey') || '').trim(), aiModel: String(f.get('aiModel') || '').trim() };
+    if (!AI.hasKey(trial)) return toast('API 키를 먼저 넣어 주세요.');
+    const btn = e.currentTarget;
+    const label = btn.innerHTML;
+    btn.disabled = true;
+    btn.textContent = '확인하는 중…';
+    try {
+      await AI.askJson(trial, { system: '답은 JSON 하나만 보냅니다.', user: '{"ok":true} 라고만 답해 주세요.', maxTokens: 200 }, (d) => (d && d.ok === true ? { ok: true, value: true } : { ok: false, errors: ['ok 가 true 가 아님'] }));
+      toast(`연결됐어요(${AI.modelFor(trial)}). 저장을 눌러 키를 저장해 주세요.`, 4000);
+    } catch (err) {
+      toast(err instanceof AI.AIError ? err.message : '연결하지 못했어요.', 4500);
+    } finally {
+      btn.disabled = false;
+      btn.innerHTML = label;
+    }
   };
   $('#backup').onclick = () => {
     const blob = new Blob([exportBackup(store.get())], { type: 'application/json' });
