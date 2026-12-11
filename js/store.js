@@ -107,7 +107,10 @@ export function createStore(backend = defaultBackend()) {
 // 백업: 설정의 AI 키는 기본으로 빼고 내보낸다.
 export function exportBackup(state, { includeKey = false } = {}) {
   const copy = structuredClone(state);
-  if (!includeKey) copy.settings.aiKey = '';
+  if (!includeKey) {
+    copy.settings.aiKey = '';
+    copy.settings.heliosToken = '';
+  }
   return JSON.stringify({ app: 'sikdan', exportedAt: new Date().toISOString(), state: copy }, null, 2);
 }
 
@@ -122,5 +125,6 @@ export function importBackup(text, current) {
   const next = normalizeState(incoming);
   // 백업에 키가 비어 있으면 지금 기기의 키를 유지한다.
   if (!next.settings.aiKey && current) next.settings.aiKey = current.settings.aiKey;
+  if (!next.settings.heliosToken && current) next.settings.heliosToken = current.settings.heliosToken || '';
   return next;
 }

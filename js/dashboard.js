@@ -132,7 +132,7 @@ export function unratedDishes(state, today) {
   for (const s of [M.addDays(start, -7), start]) {
     for (const e of weekEntries(state, s)) {
       for (const dish of e.slot.dishes) {
-        if (dish.cookedAt && !dish.rating) out.push({ ...e, dish });
+        if (dish.cookedAt && !dish.rating && !dish.leftover) out.push({ ...e, dish });
       }
     }
   }

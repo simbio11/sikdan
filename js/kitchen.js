@@ -473,6 +473,7 @@ export function applyDraft(state, start, draft, keys) {
           role: d.role,
           minutes: d.minutes,
           ingredients: d.ingredients,
+          ...(d.kcal ? { kcal: d.kcal } : {}),
           servings,
           ai: true,
           ...(memo ? { memoId: memo.id } : {}),

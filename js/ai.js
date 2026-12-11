@@ -57,10 +57,14 @@ async function readBody(res) {
   }
 }
 
-export function buildRequest(settings, { system, user, maxTokens = 8000 }) {
+// prompt: { system, user, maxTokens, images?: [{mime, data(base64)}], search?: true, messages?(Claude 이어 묻기) }
+export function buildRequest(settings, { system, user, maxTokens = 8000, images = [], search = false, messages = null }) {
   const key = String(settings.aiKey || '').trim();
   const model = modelFor(settings);
   if (settings.aiProvider === 'claude') {
+    const content = images.length
+      ? [...images.map((im) => ({ type: 'image', source: { type: 'base64', media_type: im.mime, data: im.data } })), { type: 'text', text: user }]
+      : user;
     return {
       url: 'https://api.anthropic.com/v1/messages',
       init: {
@@ -75,12 +79,14 @@ export function buildRequest(settings, { system, user, maxTokens = 8000 }) {
           model,
           max_tokens: maxTokens,
           system,
-          messages: [{ role: 'user', content: user }],
+          messages: messages || [{ role: 'user', content }],
           output_config: { effort: 'low' },
+          ...(search ? { tools: [{ type: 'web_search_20260318', name: 'web_search', max_uses: 3 }] } : {}),
         }),
       },
     };
   }
+  const parts = [...images.map((im) => ({ inline_data: { mime_type: im.mime, data: im.data } })), { text: user }];
   return {
     url: `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
     init: {
@@ -88,8 +94,10 @@ export function buildRequest(settings, { system, user, maxTokens = 8000 }) {
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: 'user', parts: [{ text: user }] }],
-        generationConfig: { responseMimeType: 'application/json', maxOutputTokens: maxTokens },
+        contents: [{ role: 'user', parts }],
+        // 구글 검색을 쓸 때는 JSON 형식을 강제하지 않는다(검색 근거가 빠지는 일이 있어서). 답에서 JSON 을 꺼낸다.
+        generationConfig: search ? { maxOutputTokens: maxTokens } : { responseMimeType: 'application/json', maxOutputTokens: maxTokens },
+        ...(search ? { tools: [{ google_search: {} }] } : {}),
       }),
     },
   };
@@ -108,8 +116,37 @@ export function readText(provider, data) {
   return (cand?.content?.parts || []).map((p) => p.text || '').join('');
 }
 
-export async function callModel(settings, prompt, fetchImpl = globalThis.fetch) {
-  if (!hasKey(settings)) throw new AIError('nokey', '설정에서 AI 키를 먼저 넣어 주세요.');
+// 웹 검색 근거(출처)를 꺼낸다. 같은 주소는 한 번만.
+export function readSources(provider, data) {
+  const out = [];
+  const add = (url, title) => {
+    if (!/^https?:\/\//i.test(String(url || ''))) return;
+    if (out.some((x) => x.url === url)) return;
+    out.push({ url, title: String(title || '').trim() || hostOf(url) });
+  };
+  if (provider === 'claude') {
+    for (const b of data?.content || []) {
+      if (b.type === 'text') for (const c of b.citations || []) add(c.url, c.title);
+    }
+    for (const b of data?.content || []) {
+      if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) for (const r of b.content) add(r.url, r.title);
+    }
+    return { sources: out, searchHtml: '', queries: [] };
+  }
+  const meta = data?.candidates?.[0]?.groundingMetadata;
+  for (const c of meta?.groundingChunks || []) add(c.web?.uri, c.web?.title);
+  return { sources: out, searchHtml: meta?.searchEntryPoint?.renderedContent || '', queries: meta?.webSearchQueries || [] };
+}
+
+function hostOf(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./, '');
+  } catch {
+    return url;
+  }
+}
+
+async function post(settings, prompt, fetchImpl) {
   const { url, init } = buildRequest(settings, prompt);
   let res;
   try {
@@ -119,7 +156,30 @@ export async function callModel(settings, prompt, fetchImpl = globalThis.fetch) 
   }
   const body = await readBody(res);
   if (!res.ok) throw httpError(res.status, body, PROVIDERS[settings.aiProvider]?.label || '');
-  return readText(settings.aiProvider === 'claude' ? 'claude' : 'gemini', body);
+  return body;
+}
+
+// 답 글과 (검색했으면) 출처를 함께 돌려준다.
+export async function callModelRaw(settings, prompt, fetchImpl = globalThis.fetch) {
+  if (!hasKey(settings)) throw new AIError('nokey', '설정에서 AI 키를 먼저 넣어 주세요.');
+  const provider = settings.aiProvider === 'claude' ? 'claude' : 'gemini';
+  let body = await post(settings, prompt, fetchImpl);
+  if (provider === 'claude' && prompt.search) {
+    // 서버 쪽 검색이 길어지면 pause_turn 으로 멈춘다. 받은 내용을 붙여 이어서 묻는다.
+    const blocks = [];
+    let messages = [{ role: 'user', content: prompt.user }];
+    for (let i = 0; i < 3 && body?.stop_reason === 'pause_turn'; i++) {
+      blocks.push(...(body.content || []));
+      messages = [{ role: 'user', content: prompt.user }, { role: 'assistant', content: body.content }];
+      body = await post(settings, { ...prompt, messages }, fetchImpl);
+    }
+    if (blocks.length) body = { ...body, content: [...blocks, ...(body.content || [])] };
+  }
+  return { text: readText(provider, body), ...readSources(provider, body) };
+}
+
+export async function callModel(settings, prompt, fetchImpl = globalThis.fetch) {
+  return (await callModelRaw(settings, prompt, fetchImpl)).text;
 }
 
 // 답에서 JSON 만 꺼낸다(코드 블록이나 앞뒤 말이 붙어 와도).
@@ -151,14 +211,15 @@ export function extractJson(text) {
 }
 
 // JSON 으로 묻고 검사한다. 형식이 틀리면 무엇이 틀렸는지 알려 주고 한 번 더 묻는다.
-export async function askJson(settings, prompt, validate, fetchImpl = globalThis.fetch) {
+// withMeta 면 { value, sources, searchHtml } 을 돌려준다.
+export async function askJson(settings, prompt, validate, fetchImpl = globalThis.fetch, { withMeta = false } = {}) {
   let user = prompt.user;
   let last = null;
   for (let attempt = 0; attempt < 2; attempt++) {
-    const text = await callModel(settings, { ...prompt, user }, fetchImpl);
-    const parsed = extractJson(text);
+    const raw = await callModelRaw(settings, { ...prompt, user }, fetchImpl);
+    const parsed = extractJson(raw.text);
     const result = parsed === undefined ? { ok: false, errors: ['JSON 이 아님'] } : validate(parsed);
-    if (result.ok) return result.value;
+    if (result.ok) return withMeta ? { value: result.value, sources: raw.sources, searchHtml: raw.searchHtml } : result.value;
     last = result.errors;
     user = `${prompt.user}\n\n[다시 요청] 앞의 답이 형식에 맞지 않았어요: ${result.errors.slice(0, 5).join('; ')}. 설명 없이 형식에 맞는 JSON 만 다시 보내 주세요.`;
   }
@@ -200,6 +261,7 @@ export function validateParsedIngredients(data) {
         unit: qty == null ? '' : str(i.unit).slice(0, 10),
         location: LOC_KEYS.includes(i.location) ? i.location : '',
         days: days == null ? null : Math.round(days),
+        ...(num(i.price) ? { price: Math.round(num(i.price)) } : {}),
       };
     });
   if (!value.length) return { ok: false, errors: ['재료가 하나도 없음'] };
@@ -223,11 +285,13 @@ function cleanDish(d, memoIds) {
   if (!name) return null;
   const minutes = num(d.minutes);
   const memoId = str(d.memoId);
+  const kcal = num(d.kcal);
   return {
     name,
     role: ROLE_KEYS.includes(d.role) ? d.role : 'main',
     minutes: minutes == null ? null : Math.round(minutes),
     ingredients: cleanIngredients(d.ingredients),
+    ...(kcal && kcal <= 3000 ? { kcal: Math.round(kcal) } : {}),
     ...(memoId && memoIds.includes(memoId) ? { memoId } : {}),
   };
 }
@@ -267,10 +331,15 @@ export function validateRecipe(data) {
   if (errors.length) return { ok: false, errors };
   const servings = num(data.servings);
   const minutes = num(data.minutes);
+  const kcal = num(data.kcal);
+  const nutrition = kcal && kcal <= 3000
+    ? { kcal: Math.round(kcal), carbs: num(data.carbs), protein: num(data.protein), fat: num(data.fat) }
+    : null;
   return {
     ok: true,
     value: {
       name: name.slice(0, 40),
+      ...(nutrition ? { nutrition } : {}),
       servings: servings && servings > 0 ? servings : 2,
       minutes: minutes == null ? null : Math.round(minutes),
       ingredients,
@@ -369,6 +438,9 @@ export function draftContext(state, start, keys, memoIds, today) {
     liked: history.liked.slice(0, 20),
     disliked: history.disliked.slice(0, 20),
     recent: K.recentDishes(state, start).slice(0, 30),
+    leftovers: (state.leftovers || []).filter((l) => !l.expiresAt || l.expiresAt >= today)
+      .map((l) => ({ name: l.name, servings: l.servings, useBy: l.expiresAt })),
+    ...(state.settings.batchSides ? { batchSides: true } : {}),
   };
 }
 
@@ -382,9 +454,12 @@ const DRAFT_RULES = `규칙(앞에 있을수록 중요):
 7. dislikes 재료는 쓰지 않습니다. disliked 메뉴는 넣지 않고, liked 메뉴는 가끔 넣어도 좋습니다.
 8. staples(기본 양념)는 집에 있다고 보고 ingredients 에 적지 않습니다.
 9. keep 에 있는 요리는 이미 정해진 것이니 다시 적지 말고, 나머지만 채웁니다.
-10. 요리마다 ingredients 에 그 끼니 인원(servings) 기준 양을 숫자와 단위(g, 개, 모, 단, ml, 큰술 등)로 적습니다. 밥(쌀)은 적지 않습니다.`;
+10. 요리마다 ingredients 에 그 끼니 인원(servings) 기준 양을 숫자와 단위(g, 개, 모, 단, ml, 큰술 등)로 적습니다. 밥(쌀)은 적지 않습니다.
+11. kcal 에는 그 요리 1인분의 대략 열량(밥 빼고)을 적습니다.
+12. leftovers 는 이미 만들어 둔 음식입니다. 기한(useBy) 안 끼니에서는 그만큼 요리를 줄여도 됩니다(다시 만들지 않음).
+13. batchSides 가 true 면 평일 칸의 반찬(side)은 주말에 한꺼번에 만들어 3~4일 두고 먹는 저장 반찬 2~3가지로 정하고, 같은 이름으로 여러 칸에 넣습니다(이 경우 규칙 5의 연속 금지는 반찬에 적용하지 않음).`;
 
-const DISH_SCHEMA = '{"name":"요리 이름","role":"main|side|soup|rice|bowl","minutes":20,"memoId":"(메모 메뉴일 때만)","ingredients":[{"name":"","qty":300,"unit":"g"}]}';
+const DISH_SCHEMA = '{"name":"요리 이름","role":"main|side|soup|rice|bowl","minutes":20,"kcal":400,"memoId":"(메모 메뉴일 때만)","ingredients":[{"name":"","qty":300,"unit":"g"}]}';
 
 export function draftPrompt(ctx) {
   return {
@@ -416,20 +491,62 @@ ${JSON.stringify(ctx, null, 1)}`,
   };
 }
 
+const RECIPE_FIELDS = `- ingredients: 기본 양념까지 모두, 숫자와 단위로(소금 약간처럼 양을 못 정하면 qty 는 null)
+- steps: 순서대로 한 줄씩. 불 세기와 시간(예: 중불에서 5분)을 함께 적기
+- tips: 맛 내는 요령 1~3개
+- substitutes: [{"missing":"없는 재료","use":"대신 쓸 것"}]
+- kcal, carbs, protein, fat: 1인분 대략 열량(kcal)과 탄수화물·단백질·지방(g)`;
+
+function recipeSchema(servings) {
+  return `{"name":"","servings":${servings},"minutes":20,"kcal":450,"carbs":50,"protein":25,"fat":15,"ingredients":[{"name":"","qty":1,"unit":"개"}],"steps":[""],"tips":[""],"substitutes":[]}`;
+}
+
 export function recipePrompt({ name, servings, ingredients, fridge, staples, dislikes, memo, minutes }) {
   return {
     system: BASE_SYSTEM,
     user: `"${name}" 레시피를 ${servings}인분으로 알려 주세요. 집에 있는 재료를 되도록 쓰고, 없는 재료는 substitutes 에 대신 쓸 것을 적어 주세요.${minutes ? ` ${minutes}분 안에 만들 수 있게 해 주세요.` : ''}
-- ingredients: 기본 양념까지 모두, 숫자와 단위로(소금 약간처럼 양을 못 정하면 qty 는 null)
-- steps: 순서대로 한 줄씩
-- tips: 맛 내는 요령 1~3개
-- substitutes: [{"missing":"없는 재료","use":"대신 쓸 것"}]
+${RECIPE_FIELDS}
 
-형식: {"name":"","servings":${servings},"minutes":20,"ingredients":[{"name":"","qty":1,"unit":"개"}],"steps":[""],"tips":[""],"substitutes":[]}
+형식: ${recipeSchema(servings)}
 
 참고:
 ${JSON.stringify({ plannedIngredients: ingredients || [], fridge, staples, dislikes, memo: memo || undefined }, null, 1)}`,
     maxTokens: 6000,
+  };
+}
+
+// 웹에서 실제 레시피를 찾아 정리한다. 출처 주소는 검색 결과(근거)에서 따로 받는다.
+export function webRecipePrompt({ name, servings, ingredients, fridge, staples, dislikes, memo, minutes, video }) {
+  return {
+    system: '당신은 한국 가정의 식단을 돕는 요리 도우미입니다. 웹 검색으로 실제 레시피를 찾아 한국어로 정리합니다. 마지막 답은 설명 없이 요청한 JSON 하나만 보냅니다.',
+    user: `웹에서 "${name}" 레시피를 찾아 주세요. 한국 레시피 사이트, 요리 블로그, 유튜브 요리 영상처럼 실제로 사람들이 만들어 본 레시피를 1~3곳 참고해 ${servings}인분으로 정리합니다.${video ? `\n사용자가 메모에 남긴 영상이 있으니 이 영상의 레시피를 먼저 참고해 주세요: ${video.title ? `"${video.title}" ` : ''}${video.url}` : ''}${minutes ? `\n${minutes}분 안에 만들 수 있는 방법이면 더 좋아요.` : ''}
+집에 있는 재료를 되도록 쓰고, 없는 재료는 substitutes 에 대신 쓸 것을 적어 주세요. 찾은 레시피의 양을 ${servings}인분에 맞게 바꿉니다.
+${RECIPE_FIELDS}
+
+형식(JSON 만): ${recipeSchema(servings)}
+
+참고:
+${JSON.stringify({ plannedIngredients: ingredients || [], fridge, staples, dislikes, memo: memo || undefined }, null, 1)}`,
+    maxTokens: 8000,
+    search: true,
+  };
+}
+
+// 사진(냉장고·장바구니·영수증)에서 재료 뽑기
+export function photoPrompt(today, kind = 'fridge') {
+  const what = kind === 'receipt'
+    ? '장 본 영수증 사진입니다. 먹는 것(식재료)만 골라 주세요. 봉투, 세제 같은 것은 빼고, 할인 줄이나 합계 줄도 빼 주세요. price 에는 그 줄의 실제로 낸 값(원, 할인 반영)을 숫자로 적어 주세요.'
+    : '냉장고 안이나 장 본 식재료 사진입니다. 보이는 식재료를 골라 주세요. 잘 안 보이거나 무엇인지 확실하지 않은 것은 빼 주세요. 양은 보이는 만큼 대략 적고, 모르면 qty 는 null.';
+  return {
+    system: BASE_SYSTEM,
+    user: `오늘은 ${today} 입니다. ${what}
+- name: 재료 이름(짧게, 상품명 말고 일반 이름. 예: "서울우유 1L" → "우유")
+- qty, unit: 숫자와 단위(개, 모, 단, g, kg, ml, L, 봉, 팩 등). 모르면 qty 는 null
+- location: fridge(냉장), freezer(냉동), pantry(실온) 중 보관할 곳
+- days: 오늘부터 보통 며칠 안에 먹는 게 좋은지(대략)${kind === 'receipt' ? '\n- price: 낸 값(원)' : ''}
+
+형식: {"items":[{"name":"","qty":null,"unit":"","location":"fridge","days":3${kind === 'receipt' ? ',"price":3000' : ''}}]}`,
+    maxTokens: 3000,
   };
 }
 
@@ -457,20 +574,56 @@ export async function rerollSlotAI(state, start, key, wish, today, fetchImpl) {
   return draft;
 }
 
-export async function recipeAI(state, dish, servings, today, fetchImpl) {
+function recipeInput(state, dish, servings, today) {
   const memo = dish.memoId ? state.memos.find((m) => m.id === dish.memoId) : null;
-  const prompt = recipePrompt({
-    name: dish.name,
-    servings,
-    minutes: dish.minutes,
-    ingredients: dish.ingredients,
-    fridge: fridgeLines(state, today).map((f) => `${f.name} ${f.amount}`),
-    staples: state.settings.staples,
-    dislikes: state.settings.dislikes,
-    memo: memo ? memo.text : '',
-  });
-  const recipe = await askJson(state.settings, prompt, validateRecipe, fetchImpl);
-  return { ...recipe, source: memo?.links?.[0] || '' };
+  return {
+    memo,
+    input: {
+      name: dish.name,
+      servings,
+      minutes: dish.minutes,
+      ingredients: dish.ingredients,
+      fridge: fridgeLines(state, today).map((f) => `${f.name} ${f.amount}`),
+      staples: state.settings.staples,
+      dislikes: state.settings.dislikes,
+      memo: memo ? memo.text : '',
+    },
+  };
+}
+
+function memoSource(memo) {
+  const url = memo?.links?.[0];
+  if (!url) return null;
+  return { url, title: memo.youtubeId ? '메모에 남긴 영상' : '메모에 남긴 링크', memo: true };
+}
+
+// AI 가 직접 쓰는 레시피(검색 없음)
+export async function recipeAI(state, dish, servings, today, fetchImpl) {
+  const { memo, input } = recipeInput(state, dish, servings, today);
+  const recipe = await askJson(state.settings, recipePrompt(input), validateRecipe, fetchImpl);
+  const ms = memoSource(memo);
+  return { ...recipe, source: memo?.links?.[0] || '', sources: ms ? [ms] : [], web: false };
+}
+
+// 웹에서 찾은 레시피. 검색이 안 되면(형식·모델·서버 문제) AI 가 쓰는 레시피로 바꿔서 알려 준다.
+// 키·한도·인터넷 문제는 다시 해도 같으니 그대로 알린다.
+export async function webRecipeAI(state, dish, servings, today, fetchImpl, { videoTitle = '' } = {}) {
+  const { memo, input } = recipeInput(state, dish, servings, today);
+  const ms = memoSource(memo);
+  const video = ms ? { url: ms.url, title: videoTitle } : null;
+  try {
+    const r = await askJson(state.settings, webRecipePrompt({ ...input, video }), validateRecipe, fetchImpl, { withMeta: true });
+    const sources = [...(ms ? [ms] : []), ...r.sources.filter((x) => x.url !== ms?.url)].slice(0, 6);
+    return { ...r.value, source: memo?.links?.[0] || '', sources, searchHtml: r.searchHtml || '', web: true, fellBack: false };
+  } catch (e) {
+    if (e instanceof AIError && ['auth', 'quota', 'nokey', 'network', 'refused'].includes(e.kind)) throw e;
+    const recipe = await recipeAI(state, dish, servings, today, fetchImpl);
+    return { ...recipe, fellBack: true };
+  }
+}
+
+export async function photoIngredientsAI(settings, images, today, kind, fetchImpl) {
+  return askJson(settings, { ...photoPrompt(today, kind), images }, validateParsedIngredients, fetchImpl);
 }
 
 // 유튜브 제목 가져오기(안 되면 빈 값)

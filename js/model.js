@@ -51,6 +51,12 @@ export function defaultSettings() {
     theme: 'auto',
     googleClientId: '', // 드라이브 동기화용(기기마다)
     driveAuto: true, // 고칠 때마다 드라이브에 올리기(기기마다)
+    weeklyBudget: 0, // 한 주 장보기 예산(원). 0 이면 안 씀
+    batchSides: false, // 평일 반찬을 주말에 몰아 만들 저장 반찬으로 짜기
+    webRecipe: true, // 레시피를 웹에서 찾아 출처와 함께
+    notify: false, // 알림(기기마다)
+    heliosUrl: '', // 하루판 서버 주소(기기마다)
+    heliosToken: '', // 하루판 토큰(기기마다)
   };
 }
 
@@ -62,6 +68,8 @@ export function emptyState() {
     weeks: {},
     recipes: {},
     shopping: null,
+    leftovers: [],
+    purchases: [],
     settings: defaultSettings(),
   };
 }
@@ -77,6 +85,8 @@ export function normalizeState(raw) {
     weeks: isObj(raw.weeks) ? raw.weeks : {},
     recipes: isObj(raw.recipes) ? raw.recipes : {},
     shopping: isObj(raw.shopping) && Array.isArray(raw.shopping.items) ? raw.shopping : null,
+    leftovers: Array.isArray(raw.leftovers) ? raw.leftovers.filter(isObj) : [],
+    purchases: Array.isArray(raw.purchases) ? raw.purchases.filter(isObj) : [],
     settings: { ...base.settings, ...(isObj(raw.settings) ? raw.settings : {}) },
     ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
   };

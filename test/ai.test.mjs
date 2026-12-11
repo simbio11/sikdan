@@ -219,3 +219,99 @@ test('메모 정리와 유튜브 제목', async () => {
   assert.ok(yt.calls[0].url.startsWith('https://www.youtube.com/oembed?'));
   assert.equal(await AI.youtubeTitle('x', fakeFetch([new TypeError('cors')])), '');
 });
+
+const RECIPE = { name: '마파두부', servings: 2, minutes: 20, kcal: 480, carbs: 20, protein: 28, fat: 30, ingredients: [{ name: '두부', qty: 1, unit: '모' }], steps: ['중불에서 5분 볶는다'] };
+
+test('사진으로 재료 넣기: 사진을 함께 보내고, 영수증이면 값도 받는다', async () => {
+  const img = { mime: 'image/jpeg', data: 'QUJD' };
+  const g = fakeFetch([gemini('{"items":[{"name":"우유","qty":1,"unit":"L","location":"fridge","days":7,"price":2980}]}')]);
+  const items = await AI.photoIngredientsAI(settings(), [img], TODAY, 'receipt', g);
+  assert.equal(items[0].price, 2980);
+  const parts = g.calls[0].body.contents[0].parts;
+  assert.deepEqual(parts[0], { inline_data: { mime_type: 'image/jpeg', data: 'QUJD' } });
+  assert.match(parts[1].text, /영수증/);
+
+  const c = fakeFetch([claude('{"items":[{"name":"대파","qty":1,"unit":"단"}]}')]);
+  await AI.photoIngredientsAI(settings({ aiProvider: 'claude' }), [img], TODAY, 'fridge', c);
+  const content = c.calls[0].body.messages[0].content;
+  assert.deepEqual(content[0], { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'QUJD' } });
+  assert.equal(content[1].type, 'text');
+});
+
+test('웹 레시피(Gemini): 구글 검색을 켜고 출처와 검색 추천을 받는다', async () => {
+  const s = plannerState();
+  const body = {
+    candidates: [{
+      content: { parts: [{ text: '찾았어요.\n```json\n' + JSON.stringify(RECIPE) + '\n```' }] },
+      finishReason: 'STOP',
+      groundingMetadata: {
+        webSearchQueries: ['마파두부 레시피'],
+        searchEntryPoint: { renderedContent: '<div class="chip">마파두부 레시피</div>' },
+        groundingChunks: [
+          { web: { uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/aaa', title: 'example-recipes.com' } },
+          { web: { uri: 'https://vertexaisearch.cloud.google.com/grounding-api-redirect/aaa', title: '같은 주소' } },
+          { web: { uri: 'javascript:alert(1)', title: '이상한 주소' } },
+        ],
+      },
+    }],
+  };
+  const f = fakeFetch([{ status: 200, body }]);
+  const memoDish = { name: '마파두부', memoId: 'm1', ingredients: [] };
+  const s2 = { ...s, memos: [{ ...s.memos[0], links: ['https://youtu.be/abc'], youtubeId: 'abc' }] };
+  const r = await AI.webRecipeAI(s2, memoDish, 2, TODAY, f, { videoTitle: '백종원 마파두부' });
+  const req = f.calls[0].body;
+  assert.deepEqual(req.tools, [{ google_search: {} }]);
+  assert.ok(!req.generationConfig.responseMimeType, '검색할 때는 JSON 강제 안 함');
+  assert.match(req.contents[0].parts[0].text, /백종원 마파두부/);
+  assert.equal(r.web, true);
+  assert.equal(r.fellBack, false);
+  assert.equal(r.nutrition.kcal, 480);
+  assert.deepEqual(r.sources.map((x) => x.title), ['메모에 남긴 영상', 'example-recipes.com']);
+  assert.equal(r.searchHtml, '<div class="chip">마파두부 레시피</div>');
+});
+
+test('웹 레시피(Claude): 웹 검색 도구, 이어 묻기, 인용 출처', async () => {
+  const s = { ...plannerState(), settings: { ...plannerState().settings, aiProvider: 'claude', aiKey: 'k' } };
+  const paused = { status: 200, body: { stop_reason: 'pause_turn', content: [
+    { type: 'server_tool_use', id: 'st1', name: 'web_search', input: { query: '마파두부' } },
+    { type: 'web_search_tool_result', tool_use_id: 'st1', content: [{ type: 'web_search_result', url: 'https://a.example/mapo', title: 'A 레시피' }] },
+  ] } };
+  const done = { status: 200, body: { stop_reason: 'end_turn', content: [
+    { type: 'text', text: JSON.stringify(RECIPE), citations: [{ type: 'web_search_result_location', url: 'https://b.example/mapo', title: 'B 블로그', cited_text: '' }] },
+  ] } };
+  const f = fakeFetch([paused, done]);
+  const r = await AI.webRecipeAI(s, { name: '마파두부', ingredients: [] }, 2, TODAY, f);
+  assert.equal(f.calls[0].body.tools[0].type, 'web_search_20260318');
+  assert.equal(f.calls[1].body.messages.length, 2, '멈춘 답을 붙여 이어서 묻는다');
+  assert.equal(f.calls[1].body.messages[1].role, 'assistant');
+  assert.deepEqual(r.sources.map((x) => x.url), ['https://b.example/mapo', 'https://a.example/mapo']);
+});
+
+test('웹 레시피: 검색 답이 틀리면 AI 레시피로, 키 문제는 그대로 알린다', async () => {
+  const s = plannerState();
+  const f = fakeFetch([gemini('검색이 안 됐어요'), gemini('여전히 아님'), gemini(JSON.stringify(RECIPE))]);
+  const r = await AI.webRecipeAI(s, { name: '마파두부', ingredients: [] }, 2, TODAY, f);
+  assert.equal(r.fellBack, true);
+  assert.equal(r.web, false);
+  assert.equal(r.name, '마파두부');
+  assert.ok(!f.calls[2].body.tools, '두 번째는 검색 없이');
+
+  const bad = fakeFetch([{ status: 401, body: { error: 'x' } }]);
+  await assert.rejects(AI.webRecipeAI(s, { name: '마파두부', ingredients: [] }, 2, TODAY, bad), (e) => e.kind === 'auth');
+  assert.equal(bad.calls.length, 1);
+});
+
+test('식단 초안에 열량·남은 음식·반찬 몰아 만들기가 들어간다', () => {
+  const s = plannerState();
+  s.settings.batchSides = true;
+  s.leftovers = [{ id: 'l1', name: '카레', servings: 2, expiresAt: '2026-12-15' }];
+  const ctx = AI.draftContext(s, WEEK, ['mon-dinner'], [], TODAY);
+  assert.deepEqual(ctx.leftovers, [{ name: '카레', servings: 2, useBy: '2026-12-15' }]);
+  assert.equal(ctx.batchSides, true);
+  const p = AI.draftPrompt(ctx);
+  assert.match(p.user, /"kcal"/);
+  assert.match(p.user, /저장 반찬/);
+  const v = AI.validateDraft({ slots: [{ slot: 'mon-dinner', dishes: [{ name: '카레', kcal: '650' }, { name: '이상', kcal: 99999 }] }] }, ['mon-dinner']);
+  assert.equal(v.value.slots[0].dishes[0].kcal, 650);
+  assert.ok(!('kcal' in v.value.slots[0].dishes[1]));
+});
