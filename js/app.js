@@ -1066,7 +1066,7 @@ function renderSettings(s) {
     </form>
     <section class="card">
       <h2>데이터</h2>
-      <p class="muted small">모든 기록은 이 기기 안에만 있어요. 폰을 바꾸거나 브라우저 데이터를 지우기 전에 백업해 두세요.</p>
+      <p class="muted small">기록은 이 기기에 저장돼요. 드라이브와 맞추기를 켜지 않았다면 폰을 바꾸거나 브라우저 데이터를 지우기 전에 백업해 두세요.</p>
       <div class="row">
         <button type="button" class="btn ghost" id="backup">백업 파일 받기</button>
         <label class="btn ghost file">백업 불러오기<input type="file" id="restore" accept="application/json,.json" hidden></label>
