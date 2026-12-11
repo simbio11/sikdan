@@ -17,6 +17,7 @@ function fakeEl() {
 }
 
 const appEl = fakeEl();
+const dialogEl = fakeEl();
 const listeners = {};
 const today = M.toISODate(new Date());
 const start = M.weekStart(today);
@@ -33,7 +34,12 @@ seeded = M.setSlot(seeded, start, M.slotKey(M.dayKeyOf(today), 'dinner'), {
   cook: true,
   dishes: [{ id: 'd1', name: '카레', ingredients: [{ name: '감자', qty: 2, unit: '개' }, { name: '<i>당근</i>', qty: 1, unit: '개' }], servings: 2 }],
 });
-seeded.shopping = { week: start, items: [{ id: 'b1', name: '감자', qty: 2, unit: '개', section: 'veg', checked: false, dishes: ['카레'], have: '' }] };
+seeded.recipes = { r1: { id: 'r1', name: '카레', servings: 2, minutes: 30, ingredients: [{ name: '감자', qty: 2, unit: '개' }, { name: '카레가루', qty: 100, unit: 'g' }], steps: ['감자를 썬다', '물을 붓고 15분 끓인다'], tips: [], substitutes: [], web: true, sources: [{ url: 'https://example.com/curry', title: '카레 만드는 법' }, { url: 'javascript:alert(1)', title: '나쁜 링크' }], nutrition: { kcal: 520, carbs: 80, protein: 12, fat: 14 } } };
+seeded.weeks[start].slots[M.slotKey(M.dayKeyOf(today), 'dinner')].dishes[0].recipeId = 'r1';
+seeded.leftovers = [{ id: 'l1', name: '미역국', servings: 2, role: 'soup', madeAt: today, expiresAt: M.addDays(today, 2) }];
+seeded.purchases = [{ id: 'p1', date: today, name: '두부', qty: 1, unit: '모', price: 1500 }];
+seeded.settings.weeklyBudget = 50000;
+seeded.shopping = { week: start, items: [{ id: 'b1', name: '감자', qty: 2, unit: '개', section: 'veg', checked: false, dishes: ['카레'], have: '', price: 3000 }] };
 
 globalThis.localStorage = {
   data: { 'sikdan:state': JSON.stringify(seeded) },
@@ -46,7 +52,7 @@ globalThis.window = { addEventListener: (t, fn) => { listeners[t] = fn; } };
 globalThis.document = {
   title: '',
   documentElement: { dataset: {}, removeAttribute() {} },
-  querySelector: (sel) => (sel === '#app' ? appEl : fakeEl()),
+  querySelector: (sel) => (sel === '#app' ? appEl : sel === '#dialog' ? dialogEl : fakeEl()),
   querySelectorAll: () => [],
   createElement: () => fakeEl(),
 };
@@ -57,13 +63,13 @@ test('모든 화면이 오류 없이 그려지고 핵심 내용이 보임', asyn
   await new Promise((r) => setTimeout(r, 20));
 
   const views = {
-    home: ['오늘', '카레', '먼저 쓸 재료', '두부', '주간 점검', '점검 시작', '살 것 1개', '이번 주 만든 요리', '사야 할 것', '감자', '먹고 싶은 것', '김치찌개'],
-    fridge: ['한 줄로 넣기', '두부', '계란', '만두', '추정'],
-    plan: ['카레', M.weekLabel(start)],
+    home: ['남은 음식', '미역국', '다음 끼니에 넣기', 'kcal', '오늘', '카레', '먼저 쓸 재료', '두부', '주간 점검', '점검 시작', '살 것 1개', '이번 주 만든 요리', '사야 할 것', '감자', '먹고 싶은 것', '김치찌개'],
+    fridge: ['사진으로', '한 줄로 넣기', '두부', '계란', '만두', '추정'],
+    plan: ['카레', M.weekLabel(start), '반찬 몰아 만들기', '하루판으로 보내기'],
     memo: ['김치찌개', 'i.ytimg.com/vi/abc', '&lt;b&gt;마파두부'],
-    shop: ['식단표로 다시 계산', '채소·과일', '감자', '2개'],
+    shop: ['식단표로 다시 계산', '채소·과일', '감자', '2개', '3,000', '이번 주 장보기 돈', '예산 50,000원 중 1,500원', '48,500원 남았어요'],
     checkup: ['지난주 돌아보기', '1. 지난주 돌아보기'],
-    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', '기기 간 동기화', '구글 클라이언트 ID', 'v0.3'],
+    settings: ['기본 인원', '정기점검 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', '기기 간 동기화', '구글 클라이언트 ID', '주간 장보기 예산', '웹에서 찾아', '알림 시험', '하루판 서버 주소', 'v0.4'],
   };
   for (const [key, expects] of Object.entries(views)) {
     location.hash = `#/${key}`;
@@ -71,4 +77,23 @@ test('모든 화면이 오류 없이 그려지고 핵심 내용이 보임', asyn
     for (const text of expects) assert.ok(appEl.innerHTML.includes(text), `${key} 화면에 "${text}" 없음`);
     if (key === 'memo') assert.ok(!appEl.innerHTML.includes('<b>마파두부</b>'), '메모 글자가 그대로 HTML 로 들어감');
   }
+});
+
+test('레시피·요리 모드·몰아 만들기·하루판·사진 창이 오류 없이 열림', () => {
+  const h = globalThis.__sikdan;
+  assert.ok(h, '시험용 연결이 없음');
+  const key = M.slotKey(M.dayKeyOf(today), 'dinner');
+  h.openRecipe(start, key, 'd1');
+  const html = dialogEl.innerHTML;
+  for (const text of ['카레', '찾은 곳', 'https://example.com/curry', '웹에서 찾은 레시피', '요리 모드', '웹에서 다시 찾기', '약 520kcal']) {
+    assert.ok(html.includes(text), `레시피 창에 "${text}" 없음`);
+  }
+  assert.ok(!html.includes('javascript:'), '위험한 링크가 들어감');
+  h.openCookMode(start, key, 'd1', 2, 1);
+  assert.ok(dialogEl.innerHTML.includes('15분 재기'), '요리 모드에 타이머 버튼 없음');
+  assert.ok(dialogEl.innerHTML.includes('2 / 2'), '요리 모드 단계 표시 없음');
+  h.openHelios(start);
+  assert.ok(dialogEl.innerHTML.includes('하루판') && dialogEl.innerHTML.includes('카레'));
+  h.openBatch(start);
+  assert.ok(dialogEl.innerHTML.includes('반찬 몰아 만들기'));
 });
