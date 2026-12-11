@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 아이콘 그림(maskable) 바탕과 같은 초록 -->
+    <color name="ic_launcher_background">#2F7A4F</color>
+</resources>

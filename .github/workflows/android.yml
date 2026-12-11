@@ -1,0 +1,136 @@
+# 식단 안드로이드 앱(APK)을 만들어 GitHub 릴리스에 올린다.
+# 화면은 리포 맨 위 웹앱을 그대로 쓴다(android-app/scripts/copy-web.mjs 가 옮김). 웹앱을 고쳐 main 에 올리면 앱도 새로 나온다.
+#
+# 서명: 저장소 Settings → Secrets and variables → Actions 의 SIKDAN_SIGNING_PASSWORD 로 서명한다.
+# - android-app/signing/sikdan-release.p12.enc 가 없으면 처음 한 번 새 키를 만들어 그 비밀번호로 암호화해 저장소에 올린다.
+# - 같은 키로 서명해야 휴대폰에 덮어 설치(업데이트)된다. 비밀번호를 잃어버리면 키를 다시 만들어야 하고, 그때는 앱을 지우고 새로 깔아야 한다.
+# - 시크릿이 없으면 서명하지 않은 APK만 만들어 실행 결과(Artifacts)에 둔다(휴대폰에 설치는 안 됨).
+name: 안드로이드 앱
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+      - "android-app/README.md"
+      - "android-app/signing/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: android-app/package-lock.json
+
+      - name: 시험
+        run: npm test
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: 웹 화면을 앱에 넣기
+        working-directory: android-app
+        run: |
+          npm ci
+          node scripts/copy-web.mjs
+          npx cap sync android
+
+      - name: 버전
+        id: ver
+        run: |
+          WEB=$(node -p "require('./package.json').version")
+          echo "web=$WEB" >> "$GITHUB_OUTPUT"
+          echo "version=$WEB.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      - name: 서명 키 준비
+        id: key
+        env:
+          PW: ${{ secrets.SIKDAN_SIGNING_PASSWORD }}
+        run: |
+          ENC=android-app/signing/sikdan-release.p12.enc
+          if [ -z "$PW" ]; then
+            echo "::warning::SIKDAN_SIGNING_PASSWORD 시크릿이 없어서 서명하지 않은 APK만 만듭니다(휴대폰에 설치 안 됨)."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -f "$ENC" ]; then
+            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -in "$ENC" -out "$RUNNER_TEMP/release.p12" -pass env:PW
+          else
+            echo "처음 빌드: 새 서명 키를 만들어 암호화해 저장소에 올립니다."
+            keytool -genkeypair -storetype PKCS12 -keystore "$RUNNER_TEMP/release.p12" -alias sikdan \
+              -keyalg RSA -keysize 2048 -validity 36500 -storepass:env PW -keypass:env PW \
+              -dname "CN=sikdan, O=simbio11, C=KR"
+            mkdir -p android-app/signing
+            openssl enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$RUNNER_TEMP/release.p12" -out "$ENC" -pass env:PW
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add "$ENC"
+            git commit -m "안드로이드 앱 서명 키(암호화) 추가 [skip ci]"
+            git push origin HEAD:main
+          fi
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+          echo "### 서명 지문 (구글 드라이브 연결 등록에 씀)" >> "$GITHUB_STEP_SUMMARY"
+          keytool -list -v -keystore "$RUNNER_TEMP/release.p12" -storepass:env PW | grep -E "SHA1:|SHA256:" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: 앱 빌드
+        working-directory: android-app/android
+        env:
+          SIKDAN_WEB_VERSION: ${{ steps.ver.outputs.web }}
+          SIKDAN_KEYSTORE: ${{ steps.key.outputs.signed == 'true' && format('{0}/release.p12', runner.temp) || '' }}
+          SIKDAN_KEYSTORE_PASSWORD: ${{ secrets.SIKDAN_SIGNING_PASSWORD }}
+          SIKDAN_KEY_ALIAS: sikdan
+          SIKDAN_KEY_PASSWORD: ${{ secrets.SIKDAN_SIGNING_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon --stacktrace assembleRelease
+
+      - name: 결과 모으기
+        run: |
+          mkdir -p out
+          if [ "${{ steps.key.outputs.signed }}" = "true" ]; then
+            cp android-app/android/app/build/outputs/apk/release/app-release.apk out/sikdan.apk
+          else
+            cp android-app/android/app/build/outputs/apk/release/app-release-unsigned.apk out/sikdan-unsigned.apk
+          fi
+          rm -f "$RUNNER_TEMP/release.p12"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sikdan-${{ steps.ver.outputs.version }}
+          path: out/*
+          retention-days: 14
+
+      - name: 릴리스에 올리기
+        if: steps.key.outputs.signed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.ver.outputs.version }}
+        run: |
+          cat > notes.md <<NOTES
+          휴대폰에서 **sikdan.apk** 를 눌러 받은 뒤 설치하세요.
+          처음이면 "출처를 알 수 없는 앱 설치"를 허용해야 해요. 이미 깔려 있으면 덮어 설치돼요(기록은 그대로).
+
+          웹앱과 앱은 기록을 따로 저장해요. 옮기려면 웹앱 설정에서 백업 파일을 받아 앱 설정의 '백업 불러오기'로 넣거나, 드라이브 동기화를 쓰세요.
+          NOTES
+          gh release create "apk-v$V" out/sikdan.apk \
+            --target "${{ github.sha }}" --title "식단 앱 $V" --notes-file notes.md --latest

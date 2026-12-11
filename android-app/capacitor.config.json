@@ -1,0 +1,17 @@
+{
+  "appId": "io.github.simbio11.sikdan",
+  "appName": "식단",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "initialViewportFitValueHint": "cover"
+    },
+    "LocalNotifications": {
+      "smallIcon": "ic_stat_sikdan",
+      "iconColor": "#2f7a4f"
+    }
+  }
+}

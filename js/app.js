@@ -6,6 +6,7 @@ import * as S from './sync.js';
 import * as E from './extras.js';
 import * as N from './nutrition.js';
 import './alerts.js'; // globalThis.sikdanAlerts (서비스 워커와 같이 씀)
+import * as NATIVE from './native.js'; // 안드로이드 앱에서만 일한다
 import { createStore, exportBackup, importBackup } from './store.js';
 
 const store = createStore();
@@ -26,6 +27,33 @@ const today = () => M.toISODate(new Date());
 function esc(v) {
   return String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
+
+// 파일로 저장: 안드로이드 앱은 휴대폰 '파일' 화면에서 둘 곳을 고르고, 웹은 내려받기
+async function saveText(name, text, mime = 'application/json') {
+  if (NATIVE.has('save')) {
+    try {
+      if (await NATIVE.saveFile(name, text, mime)) toast('파일로 저장했어요.');
+    } catch (e) {
+      toast(e.message || '파일을 저장하지 못했어요.');
+    }
+    return;
+  }
+  const blob = new Blob([text], { type: mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// 복사: 안드로이드 앱은 휴대폰 클립보드에 바로 넣는다(앱 화면에서는 웹 복사가 막힐 때가 있다)
+async function copyText(text) {
+  if (NATIVE.has('copy')) return NATIVE.copyText(text);
+  return navigator.clipboard.writeText(text);
+}
+
+const canShare = () => Boolean(navigator.share) || NATIVE.has('share');
+const shareText = (text) => (NATIVE.has('share') ? NATIVE.shareText(text) : navigator.share({ text })).catch(() => {});
 
 const ICONS = {
   home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
@@ -667,7 +695,7 @@ function openHelios(start) {
     <textarea rows="${Math.min(10, slots.length + 2)}" readonly id="helios-text">${esc(msg)}</textarea>
     <div class="row wrap">
       <button type="button" class="btn ghost" data-act="copy">복사</button>
-      ${navigator.share ? '<button type="button" class="btn ghost" data-act="share">공유</button>' : ''}
+      ${canShare() ? '<button type="button" class="btn ghost" data-act="share">공유</button>' : ''}
       <button type="button" class="btn ghost" data-act="file">파일 받기</button>
       ${direct ? `<button type="button" class="btn" data-act="send">${icon('send')}바로 보내기</button>` : ''}
     </div>
@@ -675,22 +703,15 @@ function openHelios(start) {
     <div class="row end"><button value="cancel" class="btn ghost">닫기</button></div>`, (form, close) => {
     form.querySelector('[data-act="copy"]').onclick = async () => {
       try {
-        await navigator.clipboard.writeText(msg);
+        await copyText(msg);
         toast('복사했어요. 하루판 AI 비서에게 붙여 넣어 주세요.', 3000);
       } catch {
         form.querySelector('#helios-text').select();
         toast('복사하지 못했어요. 글을 길게 눌러 복사해 주세요.');
       }
     };
-    form.querySelector('[data-act="share"]')?.addEventListener('click', () => navigator.share({ text: msg }).catch(() => {}));
-    form.querySelector('[data-act="file"]').onclick = () => {
-      const blob = new Blob([E.heliosFile(slots)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `sikdan-helios-${start}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    };
+    form.querySelector('[data-act="share"]')?.addEventListener('click', () => shareText(msg));
+    form.querySelector('[data-act="file"]').onclick = () => saveText(`sikdan-helios-${start}.json`, E.heliosFile(slots));
     form.querySelector('[data-act="send"]')?.addEventListener('click', async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -990,6 +1011,11 @@ function timerDone(tm) {
   beep();
   navigator.vibrate?.([300, 150, 300, 150, 600]);
   toast(`${tm.label} 다 됐어요.`, 5000);
+  // 앱에서는 끝나는 시각에 휴대폰 알림을 걸어 둔다. 화면을 보고 있으면 그 알림은 지운다.
+  if (NATIVE.isNative()) {
+    if (!globalThis.document?.hidden) NATIVE.cancelTimer(tm);
+    return;
+  }
   if (globalThis.document?.hidden && globalThis.Notification?.permission === 'granted') {
     navigator.serviceWorker?.ready.then((r) => r.showNotification('타이머 끝', { body: `${tm.dish} · ${tm.label}`, tag: `timer-${tm.id}`, icon: 'icons/icon-192.png' })).catch(() => {});
   }
@@ -1008,6 +1034,8 @@ function paintTimers() {
     box.innerHTML = cookUI.timers.map((tm) => `<div class="timer ${tm.fired ? 'done' : ''}"><span>${esc(tm.label)}</span><b>${tm.fired ? '끝!' : E.formatClock((tm.end - now) / 1000)}</b><button type="button" class="icon-btn" data-stop="${tm.id}" aria-label="타이머 끄기">×</button></div>`).join('');
     box.querySelectorAll('[data-stop]').forEach((b) => {
       b.onclick = () => {
+        const gone = cookUI.timers.find((x) => x.id === b.dataset.stop);
+        if (gone && !gone.fired) NATIVE.cancelTimer(gone);
         cookUI.timers = cookUI.timers.filter((x) => x.id !== b.dataset.stop);
         paintTimers();
       };
@@ -1021,7 +1049,9 @@ function paintTimers() {
 
 function startTimer(seconds, label, dish) {
   if (cookUI.audio?.state === 'suspended') cookUI.audio.resume();
-  cookUI.timers.push({ id: M.uid('tm'), label, dish, end: Date.now() + seconds * 1000, fired: false });
+  const tm = { id: M.uid('tm'), label, dish, end: Date.now() + seconds * 1000, fired: false };
+  cookUI.timers.push(tm);
+  if (NATIVE.isNative()) NATIVE.scheduleTimer(tm);
   if (!cookUI.tick) cookUI.tick = setInterval(paintTimers, 1000);
   paintTimers();
 }
@@ -1288,7 +1318,7 @@ bind.shop = (s) => {
       return its.length ? `[${K.sectionLabel(key)}]\n${its.map((i) => `- ${i.name}${i.qty != null ? ` ${M.formatQty(i)}` : ''}`).join('\n')}` : '';
     }).filter(Boolean).join('\n\n');
     try {
-      await navigator.clipboard.writeText(text);
+      await copyText(text);
       toast('목록을 복사했어요.');
     } catch {
       toast('복사하지 못했어요.');
@@ -1516,6 +1546,7 @@ function renderSettings(s) {
 
       <h2>알림</h2>
       <label class="check"><input type="checkbox" name="notify" ${st.notify ? 'checked' : ''}> 하루 한 번 알림 받기 <small class="muted">정기점검 날, 기한이 다가온 재료·남은 음식</small></label>
+      ${NATIVE.isNative() ? `<label>알림 시각<input type="time" name="notifyTime" value="${esc(st.notifyTime || '09:00')}"></label>` : ''}
       <p class="muted small" id="notify-state">${esc(notifyStatus())}</p>
       <div class="row"><button type="button" class="btn ghost" id="notify-test">${icon('bell')}알림 시험</button></div>
 
@@ -1526,12 +1557,14 @@ function renderSettings(s) {
       <p class="muted small">주소와 토큰은 이 기기에만 저장되고 백업·드라이브에는 빠져요.</p>
 
       <h2>기기 간 동기화</h2>
-      <p class="muted small">구글 드라이브의 이 앱 전용 숨은 폴더에 기록을 파일 하나로 저장해서, 폰과 컴퓨터에서 같은 냉장고·식단을 봐요. 처음 한 번 구글 클라우드에서 클라이언트 ID를 만들어 넣어야 해요. <a href="https://github.com/simbio11/sikdan/blob/main/docs/DRIVE-SYNC.md" target="_blank" rel="noopener">만드는 방법</a></p>
-      <label>구글 클라이언트 ID<input name="googleClientId" autocomplete="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com" value="${esc(st.googleClientId || '')}"></label>
+      ${NATIVE.has('drive')
+        ? '<p class="muted small">구글 드라이브의 이 앱 전용 숨은 폴더에 기록을 파일 하나로 저장해서, 폰과 컴퓨터에서 같은 냉장고·식단을 봐요. 앱에서는 휴대폰에 로그인된 구글 계정으로 연결해요. 처음 한 번 구글 클라우드에 이 앱을 등록해야 해요. <a href="https://github.com/simbio11/sikdan/blob/main/docs/ANDROID.md#구글-드라이브-동기화" target="_blank" rel="noopener">등록하는 방법</a></p>'
+        : '<p class="muted small">구글 드라이브의 이 앱 전용 숨은 폴더에 기록을 파일 하나로 저장해서, 폰과 컴퓨터에서 같은 냉장고·식단을 봐요. 처음 한 번 구글 클라우드에서 클라이언트 ID를 만들어 넣어야 해요. <a href="https://github.com/simbio11/sikdan/blob/main/docs/DRIVE-SYNC.md" target="_blank" rel="noopener">만드는 방법</a></p>'}
+      <label ${NATIVE.has('drive') ? 'hidden' : ''}>구글 클라이언트 ID<input name="googleClientId" autocomplete="off" spellcheck="false" placeholder="123456-abc.apps.googleusercontent.com" value="${esc(st.googleClientId || '')}"></label>
       <label class="check"><input type="checkbox" name="driveAuto" ${st.driveAuto !== false ? 'checked' : ''}> 연결돼 있으면 고칠 때마다 자동으로 올리기</label>
       <p class="small" id="sync-state">${esc(syncTitle())}</p>
       <div class="row wrap"><button type="button" class="btn ghost" id="sync-go">${icon('cloud')}드라이브와 맞추기</button>
-        ${tokenValid() ? '<button type="button" class="btn ghost" id="sync-off">연결 끊기</button>' : ''}
+        ${canAutoSync() ? '<button type="button" class="btn ghost" id="sync-off">연결 끊기</button>' : ''}
         ${globalThis.localStorage?.getItem(BEFORE_SYNC) ? '<button type="button" class="btn ghost" id="sync-before">받기 전 기록 파일로 받기</button>' : ''}</div>
       <p class="muted small">AI 키와 클라이언트 ID는 드라이브에 올리지 않아요. 두 기기에서 같이 고치면 나중에 고친 쪽이 남아요.</p>
 
@@ -1548,7 +1581,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.4 · 4단계</p>`;
+    <p class="muted small center">식단 v0.5 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -1581,19 +1614,24 @@ bind.settings = () => {
         batchSides: f.get('batchSides') === 'on',
         webRecipe: f.get('webRecipe') === 'on',
         notify: f.get('notify') === 'on',
+        notifyTime: /^\d{2}:\d{2}$/.test(String(f.get('notifyTime') || '')) ? String(f.get('notifyTime')) : s.settings.notifyTime || '09:00',
         heliosUrl: String(f.get('heliosUrl') || '').trim(),
         heliosToken: String(f.get('heliosToken') || '').trim(),
       },
     }));
     toast('저장했어요.');
-    if (f.get('notify') === 'on') setupAlerts(true);
+    if (f.get('notify') === 'on' || NATIVE.isNative()) setupAlerts(f.get('notify') === 'on');
   };
   $('#notify-test').onclick = async () => {
     const ok = await askNotify();
-    if (!ok) return toast('알림이 허용되지 않았어요. 브라우저 설정에서 이 사이트 알림을 허용해 주세요.', 4500);
-    const reg = await navigator.serviceWorker?.ready;
+    if (!ok) return toast(NATIVE.isNative() ? '알림이 꺼져 있어요. 휴대폰 설정 → 앱 → 식단 → 알림을 켜 주세요.' : '알림이 허용되지 않았어요. 브라우저 설정에서 이 사이트 알림을 허용해 주세요.', 4500);
     const list = globalThis.sikdanAlerts(store.get(), today());
     const first = list[0] || { title: '식단 알림 시험', body: '알림이 이렇게 와요. 오늘은 알릴 것이 없어요.', url: './#/home' };
+    if (NATIVE.isNative()) {
+      await NATIVE.notifyNow(first).catch((e) => toast(e.message || '알림을 보내지 못했어요.'));
+      return;
+    }
+    const reg = await navigator.serviceWorker?.ready;
     if (reg?.showNotification) await reg.showNotification(first.title, { body: first.body, tag: 'sikdan-test', icon: 'icons/icon-192.png', data: { url: first.url } });
     else new Notification(first.title, { body: first.body });
     const el = $('#notify-state');
@@ -1602,7 +1640,7 @@ bind.settings = () => {
   $('#sync-go').onclick = () => {
     const f = new FormData($('#settings'));
     const id = String(f.get('googleClientId') || '').trim();
-    if (!S.looksLikeClientId(id)) return toast('클라이언트 ID는 "숫자-글자.apps.googleusercontent.com" 모양이에요.', 4000);
+    if (!NATIVE.has('drive') && !S.looksLikeClientId(id)) return toast('클라이언트 ID는 "숫자-글자.apps.googleusercontent.com" 모양이에요.', 4000);
     if (id !== store.get().settings.googleClientId || (f.get('driveAuto') === 'on') !== store.get().settings.driveAuto) {
       store.update((st) => ({ ...st, settings: { ...st.settings, googleClientId: id, driveAuto: f.get('driveAuto') === 'on' } }));
     }
@@ -1610,19 +1648,13 @@ bind.settings = () => {
   };
   $('#sync-off')?.addEventListener('click', () => {
     S.revokeToken(sync.token);
+    setNativeDriveLinked(false);
     sync.token = null;
     sync.expiresAt = 0;
     render();
     toast('드라이브 연결을 끊었어요. 기록은 이 기기와 드라이브에 그대로 있어요.');
   });
-  $('#sync-before')?.addEventListener('click', () => {
-    const blob = new Blob([globalThis.localStorage.getItem(BEFORE_SYNC)], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `sikdan-before-sync-${today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  });
+  $('#sync-before')?.addEventListener('click', () => saveText(`sikdan-before-sync-${today()}.json`, globalThis.localStorage.getItem(BEFORE_SYNC)));
   $('#ai-test').onclick = async (e) => {
     const f = new FormData($('#settings'));
     const trial = { ...store.get().settings, aiProvider: f.get('aiProvider'), aiKey: String(f.get('aiKey') || '').trim(), aiModel: String(f.get('aiModel') || '').trim() };
@@ -1641,14 +1673,7 @@ bind.settings = () => {
       btn.innerHTML = label;
     }
   };
-  $('#backup').onclick = () => {
-    const blob = new Blob([exportBackup(store.get())], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `sikdan-backup-${today()}.json`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  $('#backup').onclick = () => saveText(`sikdan-backup-${today()}.json`, exportBackup(store.get()));
   $('#restore').onchange = async (e) => {
     const file = e.target.files[0];
     if (!file) return;
@@ -1691,6 +1716,18 @@ function setSyncMeta(m) {
 }
 
 const tokenValid = () => !!sync.token && Date.now() < sync.expiresAt - 60000;
+// 안드로이드 앱에서 드라이브를 한 번 연결했는지 (그러면 토큰이 끝나도 조용히 다시 받는다)
+const NATIVE_DRIVE = 'sikdan:native-drive';
+const nativeDriveLinked = () => NATIVE.has('drive') && globalThis.localStorage?.getItem(NATIVE_DRIVE) === '1';
+function setNativeDriveLinked(on) {
+  try {
+    if (on) globalThis.localStorage?.setItem(NATIVE_DRIVE, '1');
+    else globalThis.localStorage?.removeItem(NATIVE_DRIVE);
+  } catch {
+    // 무시
+  }
+}
+const canAutoSync = () => tokenValid() || nativeDriveLinked();
 
 function syncClass() {
   if (sync.busy) return 'busy';
@@ -1733,18 +1770,22 @@ function keepBeforeSync(state) {
 
 async function syncNow({ interactive = false, choice = null } = {}) {
   const id = store.get().settings.googleClientId;
-  if (!S.looksLikeClientId(id)) {
+  const native = NATIVE.has('drive');
+  if (!native && !S.looksLikeClientId(id)) {
     if (interactive) toast('설정에서 구글 클라이언트 ID를 먼저 넣어 주세요.');
     return;
   }
   if (sync.busy) return;
   if (!tokenValid()) {
-    if (!interactive) return;
+    // 앱은 한 번 허용해 두면 휴대폰이 조용히 새 토큰을 준다
+    if (!interactive && !(native && nativeDriveLinked())) return;
     try {
-      const t = await S.requestToken(id);
+      const t = native ? await NATIVE.googleToken({ interactive }) : await S.requestToken(id);
       sync.token = t.token;
       sync.expiresAt = t.expiresAt;
+      if (native) setNativeDriveLinked(true);
     } catch (e) {
+      if (!interactive) return;
       sync.error = e.message;
       paintSync();
       toast(e.message, 4500);
@@ -1802,13 +1843,13 @@ function askFirstSync(r) {
 // 연결돼 있으면 고친 뒤 몇 초 있다가 올리고, 앱으로 돌아오면 새 기록이 있는지 본다.
 function watchSync() {
   store.subscribe((st) => {
-    if (!st.settings.driveAuto || !tokenValid()) return;
+    if (!st.settings.driveAuto || !canAutoSync()) return;
     if (st.updatedAt && st.updatedAt === syncMeta().lastSynced) return;
     clearTimeout(sync.timer);
     sync.timer = setTimeout(() => syncNow(), 4000);
   });
   document.addEventListener?.('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && tokenValid()) syncNow();
+    if (document.visibilityState === 'visible' && canAutoSync()) syncNow();
   });
 }
 
@@ -1828,6 +1869,7 @@ function readShare() {
 // ---------- 알림 ----------
 
 function notifyStatus() {
+  if (NATIVE.isNative()) return '정한 시각에 휴대폰 알림이 와요. 안 오면 휴대폰 설정 → 앱 → 식단 → 알림을 켜 주세요. 배터리 절약 모드에서는 조금 늦을 수 있어요.';
   if (!('Notification' in globalThis)) return '이 브라우저는 알림을 지원하지 않아요.';
   if (Notification.permission === 'denied') return '알림이 막혀 있어요. 브라우저 설정에서 이 사이트 알림을 허용해 주세요.';
   const bg = 'serviceWorker' in navigator && 'periodicSync' in (globalThis.ServiceWorkerRegistration?.prototype || {});
@@ -1837,14 +1879,30 @@ function notifyStatus() {
 }
 
 async function askNotify() {
+  if (NATIVE.isNative()) return (await NATIVE.notifyPermission(true)) === 'granted';
   if (!('Notification' in globalThis)) return false;
   if (Notification.permission === 'granted') return true;
   if (Notification.permission === 'denied') return false;
   return (await Notification.requestPermission()) === 'granted';
 }
 
+// 안드로이드 앱: 앞으로 7일 치 알림을 정한 시각에 걸어 둔다. 기록이 바뀌면 다시 계산해 바꿔 건다.
+async function setupNativeAlerts(ask) {
+  const st = store.get();
+  const ids = globalThis.sikdanAlertPlanIds(7);
+  if (!st.settings.notify) return NATIVE.cancelAlerts(ids);
+  const perm = await NATIVE.notifyPermission(ask);
+  if (perm !== 'granted') {
+    if (ask) toast('알림이 꺼져 있어요. 휴대폰 설정 → 앱 → 식단 → 알림을 켜 주세요.', 4000);
+    return;
+  }
+  const plan = globalThis.sikdanAlertPlan(st, new Date(), { time: st.settings.notifyTime, days: 7 });
+  await NATIVE.scheduleAlerts(plan, ids);
+}
+
 async function setupAlerts(ask = false) {
   try {
+    if (NATIVE.isNative()) return await setupNativeAlerts(ask);
     if (!store.get().settings.notify) return;
     if (ask && !(await askNotify())) return toast('알림이 허용되지 않았어요.', 3000);
     if (Notification?.permission !== 'granted') return;
@@ -1856,6 +1914,33 @@ async function setupAlerts(ask = false) {
   } catch {
     // 지원하지 않는 기기는 조용히 넘어간다
   }
+}
+
+// 다른 앱의 '공유'로 받은 글·링크(유튜브 등)를 메모함 입력 칸에 넣는다
+function receiveShare(s) {
+  const text = M.shareToText({ title: s.title, text: s.text });
+  if (!text) return;
+  ui.memoDraft = text;
+  ui.memoFilter = 'waiting';
+  if (location.hash === '#/memo') render();
+  else location.hash = '#/memo';
+}
+
+// 안드로이드 앱에서만: 공유 받기, 알림, 드라이브 자동 연결
+async function startNative() {
+  const first = await NATIVE.initShare(receiveShare);
+  if (first) receiveShare(first);
+  NATIVE.initNotificationTap((url) => {
+    const i = String(url).indexOf('#');
+    location.hash = i >= 0 ? String(url).slice(i) : '#/home';
+  });
+  setupAlerts();
+  let alertTimer = null;
+  store.subscribe(() => {
+    clearTimeout(alertTimer);
+    alertTimer = setTimeout(() => setupAlerts(), 3000);
+  });
+  if (nativeDriveLinked() && store.get().settings.driveAuto) syncNow();
 }
 
 async function start() {
@@ -1870,7 +1955,8 @@ async function start() {
     render();
   });
   render();
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => setupAlerts()).catch(() => {});
+  if (NATIVE.isNative()) startNative();
+  else if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').then(() => setupAlerts()).catch(() => {});
   navigator.storage?.persist?.().catch(() => {});
 }
 

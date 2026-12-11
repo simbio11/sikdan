@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 웹 화면(manifest.webmanifest)과 같은 색 -->
+    <color name="sk_bg">#F7F5F0</color>
+    <color name="colorPrimary">#2F7A4F</color>
+    <color name="colorPrimaryDark">#245F3D</color>
+    <color name="colorAccent">#2F7A4F</color>
+</resources>

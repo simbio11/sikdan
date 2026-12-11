@@ -1,0 +1,74 @@
+apply plugin: 'com.android.application'
+
+// GitHub Actions에서 빌드할 때마다 버전 번호가 올라간다 (휴대폰에 덮어 설치하려면 올라가야 한다)
+def buildNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+// 화면에 보이는 버전: 웹앱 버전(package.json) + 빌드 번호. 예) 0.4.0.12
+def webVersion = (System.getenv("SIKDAN_WEB_VERSION") ?: "0.0.0")
+// 서명 키: 워크플로가 저장소 Secrets 의 비밀번호로 android-app/signing/ 의 암호화된 키를 풀어 경로를 넘겨준다
+def releaseKeystore = System.getenv("SIKDAN_KEYSTORE")
+
+android {
+    namespace = "io.github.simbio11.sikdan"
+    compileSdk = rootProject.ext.compileSdkVersion
+    defaultConfig {
+        applicationId "io.github.simbio11.sikdan"
+        minSdkVersion rootProject.ext.minSdkVersion
+        targetSdkVersion rootProject.ext.targetSdkVersion
+        versionCode buildNumber
+        versionName "${webVersion}.${buildNumber}"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
+        aaptOptions {
+             // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
+             // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
+            ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
+        }
+    }
+    signingConfigs {
+        if (releaseKeystore) {
+            release {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv("SIKDAN_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("SIKDAN_KEY_ALIAS")
+                keyPassword System.getenv("SIKDAN_KEY_PASSWORD")
+            }
+        }
+    }
+    buildTypes {
+        release {
+            if (releaseKeystore) signingConfig signingConfigs.release
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
+        }
+    }
+}
+
+repositories {
+    flatDir{
+        dirs '../capacitor-cordova-android-plugins/src/main/libs', 'libs'
+    }
+}
+
+dependencies {
+    implementation fileTree(include: ['*.jar'], dir: 'libs')
+    implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
+    implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
+    implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation project(':capacitor-android')
+    // 앱 안에서 구글 드라이브 연결 (구글 로그인 창은 앱 화면(WebView) 안에서 막혀서, 휴대폰의 구글 계정으로 권한을 받는다)
+    implementation "com.google.android.gms:play-services-auth:21.3.0"
+    testImplementation "junit:junit:$junitVersion"
+    androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
+    androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
+    implementation project(':capacitor-cordova-android-plugins')
+}
+
+apply from: 'capacitor.build.gradle'
+
+try {
+    def servicesJSON = file('google-services.json')
+    if (servicesJSON.text) {
+        apply plugin: 'com.google.gms.google-services'
+    }
+} catch(Exception e) {
+    logger.info("google-services.json not found, google-services plugin not applied. Push Notifications won't work")
+}

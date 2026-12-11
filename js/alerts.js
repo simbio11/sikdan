@@ -57,6 +57,39 @@
     return out;
   }
 
+  // 안드로이드 앱(로컬 알림)용: 앞으로 며칠 동안 정한 시각에 보낼 알림을 미리 계산한다.
+  // 지금 기록 그대로라고 보고 계산하므로, 기록이 바뀌면 다시 계산해 통째로 바꿔 건다.
+  // 날마다 id 는 BASE + 날짜 순번*10 + 순서 (최대 날마다 10개)
+  var PLAN_BASE = 2000;
+  function sikdanAlertPlan(state, now, opts) {
+    opts = opts || {};
+    var days = opts.days || 7;
+    var time = /^([01]?\d|2[0-3]):([0-5]\d)$/.exec(String(opts.time || '09:00')) || [null, '9', '0'];
+    var h = Number(time[1]);
+    var min = Number(time[2]);
+    var nowMs = now instanceof Date ? now.getTime() : Number(now);
+    var first = iso(new Date(nowMs));
+    var out = [];
+    for (var d = 0; d < days; d++) {
+      var day = addDays(first, d);
+      var at = parse(day);
+      at.setHours(h, min, 0, 0);
+      if (at.getTime() <= nowMs) continue;
+      sikdanAlerts(state, day).slice(0, 10).forEach(function (a, k) {
+        out.push({ id: PLAN_BASE + d * 10 + k, title: a.title, body: a.body, url: a.url, kind: a.id, day: day, at: at.getTime() });
+      });
+    }
+    return out;
+  }
+  // 예전에 걸어 둔 계획 알림을 지울 때 쓰는 id 전부
+  function sikdanAlertPlanIds(days) {
+    var ids = [];
+    for (var d = 0; d < (days || 7); d++) for (var k = 0; k < 10; k++) ids.push(PLAN_BASE + d * 10 + k);
+    return ids;
+  }
+
   root.sikdanAlerts = sikdanAlerts;
+  root.sikdanAlertPlan = sikdanAlertPlan;
+  root.sikdanAlertPlanIds = sikdanAlertPlanIds;
   root.sikdanDayLabel = DAY_LABEL;
 })(typeof self !== 'undefined' ? self : globalThis);

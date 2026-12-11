@@ -55,6 +55,7 @@ export function defaultSettings() {
     batchSides: false, // 평일 반찬을 주말에 몰아 만들 저장 반찬으로 짜기
     webRecipe: true, // 레시피를 웹에서 찾아 출처와 함께
     notify: false, // 알림(기기마다)
+    notifyTime: '09:00', // 안드로이드 앱 알림 시각(기기마다)
     heliosUrl: '', // 하루판 서버 주소(기기마다)
     heliosToken: '', // 하루판 토큰(기기마다)
   };

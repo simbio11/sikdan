@@ -1,6 +1,6 @@
 # 식단
 
-집에 있는 재료와 먹고 싶은 메뉴 메모로 급식표 같은 일주일 식단을 짜는 식단 관리 앱입니다. 설치 없이 폰 브라우저에서 열고 홈 화면에 추가해 앱처럼 씁니다.
+집에 있는 재료와 먹고 싶은 메뉴 메모로 급식표 같은 일주일 식단을 짜는 식단 관리 앱입니다. 설치 없이 폰 브라우저에서 열고 홈 화면에 추가해 앱처럼 씁니다. 안드로이드 앱(APK)도 있어요: [최신 APK](https://github.com/simbio11/sikdan/releases/latest/download/sikdan.apk), 안내는 [docs/ANDROID.md](docs/ANDROID.md).
 
 기획서: https://claude.ai/artifact/Gr29iU5NNBiN8Ny4ERrGj8
 
@@ -46,7 +46,9 @@ AI는 해석과 추천만 하고, 장볼 양 계산과 재고 차감은 앱이 �
 - `js/ai.js`: AI 질문 만들기, 답 검사, Gemini·Claude 부르기
 - `js/extras.js`: 남은 음식, 몰아 만들기, 가격·예산, 요리 모드 타이머, 하루판 보내기 (순수 함수)
 - `js/nutrition.js`: 흔한 재료 영양 표와 1인분 어림 (순수 함수)
-- `js/alerts.js`: 알림 내용 고르기(앱과 서비스 워커가 같이 씀)
+- `js/alerts.js`: 알림 내용 고르기(앱과 서비스 워커가 같이 씀), 안드로이드 앱의 7일 치 알림 계획
+- `js/native.js`: 안드로이드 앱 연결(공유 받기, 알림, 파일 저장, 드라이브 연결). 웹에서는 아무것도 안 함
+- `android-app/`: 안드로이드 앱(Capacitor). [docs/ANDROID.md](docs/ANDROID.md)
 - `js/dashboard.js`: 홈에 보여 줄 값(다음 요리, 먼저 쓸 재료 안내, 평가 남은 요리 등) 계산 (순수 함수)
 - `js/sync.js`: 구글 드라이브 동기화(어느 쪽을 남길지 정하기, 드라이브 API, 구글 로그인)
 - `js/store.js`: 기기 안 저장(IndexedDB, 없으면 localStorage)과 백업
