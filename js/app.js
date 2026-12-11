@@ -811,10 +811,18 @@ bind.shop = (s) => {
 
 const CHECKUP_STEPS = ['지난주 돌아보기', '냉장고 확인', '요리할 칸', '먹고 싶은 메뉴', 'AI 식단 초안', '끝'];
 
+// 점검하는 주가 이번 주면 이미 지난 날은 고르지 않는다.
+function pastDays(target) {
+  const t = today();
+  return M.DAYS.filter((d, i) => M.addDays(target, i) < t).map((d) => d.key);
+}
+
 function checkupState(s) {
   const target = K.checkupTarget(today(), s.settings.checkupDay);
   if (!ui.checkup || ui.checkup.target !== target) {
-    ui.checkup = { step: 0, target, keys: K.cookKeys(s, target), memoIds: [], carry: [], carried: false, draft: null };
+    const past = pastDays(target);
+    const keys = K.cookKeys(s, target).filter((k) => !past.some((d) => k.startsWith(d + '-')));
+    ui.checkup = { step: 0, target, keys, memoIds: [], carry: [], carried: false, draft: null };
   }
   return ui.checkup;
 }
@@ -840,9 +848,10 @@ function renderCheckup(s) {
         : '<p class="muted">냉장고가 비어 있어요. 재료를 적어 두면 AI가 있는 재료로 식단을 짜요.</p>'}`;
   } else if (c.step === 2) {
     const meals = M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key));
-    body = `<p>${M.weekLabel(c.target)}에 요리할 끼니를 골라요. 고른 칸만 AI가 채워요.</p>
+    const past = pastDays(c.target);
+    body = `<p>${M.weekLabel(c.target)}에 요리할 끼니를 골라요. 고른 칸만 AI가 채워요.${past.length ? ' 이미 지난 날은 그대로 둬요.' : ''}</p>
       <table class="slotpick"><thead><tr><th></th>${meals.map((m) => `<th>${m.label}</th>`).join('')}</tr></thead><tbody>
-      ${M.DAYS.map((d, i) => `<tr><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''}></td>`; }).join('')}</tr>`).join('')}
+      ${M.DAYS.map((d, i) => { const gone = past.includes(d.key); return `<tr${gone ? ' class="muted"' : ''}><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''} ${gone ? 'disabled' : ''}></td>`; }).join('')}</tr>`; }).join('')}
       </tbody></table>
       <p class="muted small">요리할 칸 ${c.keys.length}개 · 끼니별 인원은 식단표에서 칸을 눌러 바꿔요(기본 ${s.settings.people}명).</p>`;
   } else if (c.step === 3) {
@@ -923,7 +932,9 @@ bind.checkup = (s) => {
   const finish = (withDraft) => {
     store.update((st) => {
       let n = M.ensureWeek(st, c.target);
-      n = K.setCookSlots(n, c.target, c.keys);
+      const past = pastDays(c.target);
+      const keep = K.cookKeys(n, c.target).filter((k) => past.some((d) => k.startsWith(d + '-')));
+      n = K.setCookSlots(n, c.target, [...keep, ...c.keys]);
       if (withDraft) n = K.applyDraft(n, c.target, c.draft, c.keys);
       n = K.refreshShopping(n, c.target, today());
       return { ...n, settings: { ...n.settings, lastCheckup: c.target } };

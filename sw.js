@@ -1,6 +1,6 @@
 // 앱 화면 파일을 저장해 두고 오프라인에서도 열리게 한다.
 // 파일을 바꾸면 VERSION 을 올린다.
-const VERSION = 'sikdan-v2';
+const VERSION = 'sikdan-v3';
 const FILES = [
   './',
   './index.html',
