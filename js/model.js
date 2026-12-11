@@ -348,8 +348,15 @@ export function slotKey(dayKey, mealKey) {
   return `${dayKey}-${mealKey}`;
 }
 
+// 아직 저장 안 된 주는 설정의 기본 요리 칸으로 보여 준다(저장은 ensureWeek).
+function defaultWeek(settings) {
+  const slots = {};
+  for (const key of settings?.defaultCookSlots || []) slots[key] = { cook: true, dishes: [] };
+  return { slots };
+}
+
 export function getWeek(state, startIso) {
-  return state.weeks[startIso] || { slots: {} };
+  return state.weeks[startIso] || defaultWeek(state.settings);
 }
 
 export function getSlot(week, key) {
@@ -359,9 +366,7 @@ export function getSlot(week, key) {
 // 처음 여는 주는 설정의 기본 요리 칸으로 채운다.
 export function ensureWeek(state, startIso) {
   if (state.weeks[startIso]) return state;
-  const slots = {};
-  for (const key of state.settings.defaultCookSlots) slots[key] = { cook: true, dishes: [] };
-  return { ...state, weeks: { ...state.weeks, [startIso]: { slots } } };
+  return { ...state, weeks: { ...state.weeks, [startIso]: defaultWeek(state.settings) } };
 }
 
 export function setSlot(state, startIso, key, slot) {

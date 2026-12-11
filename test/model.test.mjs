@@ -212,3 +212,11 @@ test('defaultSettings: 결정한 기본값', () => {
   assert.ok(d.defaultCookSlots.every((k) => k.endsWith('-dinner')));
   assert.ok(d.staples.includes('간장'));
 });
+
+test('저장 안 된 주도 기본 요리 칸으로 보인다(홈 화면)', () => {
+  const s = M.emptyState();
+  assert.equal(M.cookSlotCount(M.getWeek(s, '2026-12-07')), 7);
+  const meals = M.todaysMeals(s, '2026-12-11');
+  assert.deepEqual(meals.map((m) => m.key), ['dinner']);
+  assert.equal(Object.keys(s.weeks).length, 0);
+});
