@@ -13,8 +13,9 @@ export function sameKeys(a = [], b = []) {
   return a.length === b.length && [...a].sort().join(',') === [...b].sort().join(',');
 }
 
-// 초안에 나온 요리(이름이 같으면 하나)와 그 요리를 처음 넣은 칸의 인분
-export function draftDishes(state, start, draft) {
+// 초안에 나온 요리(이름이 같으면 하나)와 그 요리를 처음 넣은 칸의 인분.
+// keys 를 주면 그 칸에 미리 적어 둔 요리 중 AI 가 초안에 빠뜨린 것도 레시피를 찾는다.
+export function draftDishes(state, start, draft, keys = []) {
   const out = [];
   const seen = new Set();
   for (const s of draft?.slots || []) {
@@ -24,6 +25,15 @@ export function draftDishes(state, start, draft) {
       if (!n || seen.has(n)) continue;
       seen.add(n);
       out.push({ key: n, dish: { ...d, id: `plan-${out.length}` }, servings: K.slotServings(state, slot) });
+    }
+  }
+  for (const key of keys) {
+    const slot = M.getSlot(M.getWeek(state, start), key);
+    for (const d of slot.dishes) {
+      const n = K.normName(d.name);
+      if (!n || seen.has(n) || d.recipeId || d.cookedAt || !K.isUserDish(d)) continue;
+      seen.add(n);
+      out.push({ key: n, dish: { name: d.name, ...(d.role ? { role: d.role } : {}), ...(d.minutes ? { minutes: d.minutes } : {}), ...(d.ingredients ? { ingredients: d.ingredients } : {}), ...(d.memoId ? { memoId: d.memoId } : {}), id: `plan-${out.length}` }, servings: K.slotServings(state, slot) });
     }
   }
   return out;
@@ -124,7 +134,7 @@ export function createPlanner({
         if (!alive()) return;
         set({ draft });
       }
-      const list = draftDishes(getState(), job.target, job.draft);
+      const list = draftDishes(getState(), job.target, job.draft, job.keys);
       set({ status: 'running', phase: 'recipes', recipeTotal: list.length });
       let stopped = false;
       for (let i = 0; i < list.length; i++) {

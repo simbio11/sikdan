@@ -196,7 +196,7 @@ test('AI 초안은 고른 칸에만 넣고, 고정한 요리는 남긴다', () =
   let s = base();
   s.memos = [M.makeMemo('마파두부')];
   const memoId = s.memos[0].id;
-  s = M.setSlot(s, WEEK, 'mon-dinner', { cook: true, dishes: [{ id: 'keep', name: '김치', locked: true }, { id: 'old', name: '라면' }] });
+  s = M.setSlot(s, WEEK, 'mon-dinner', { cook: true, dishes: [{ id: 'keep', name: '김치', locked: true }, { id: 'old', name: '라면', ai: true }] });
   s = M.setSlot(s, WEEK, 'tue-dinner', { cook: true, dishes: [{ id: 't', name: '그대로' }] });
   const draft = { slots: [
     { slot: 'mon-dinner', dishes: [{ name: '김치', role: 'side', ingredients: [] }, { name: '마파두부', role: 'main', minutes: 20, memoId, ingredients: [{ name: '두부', qty: 1, unit: '모' }] }] },

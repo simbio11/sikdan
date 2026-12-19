@@ -491,8 +491,52 @@ export function cookKeys(state, start) {
   return Object.entries(M.getWeek(state, start).slots).filter(([, s]) => s.cook).map(([k]) => k);
 }
 
-// AI 초안을 고른 칸에만 넣는다. 고정한 요리는 그대로 두고 그 칸의 나머지만 바꾼다.
-export function applyDraft(state, start, draft, keys) {
+// 사용자가 직접 적은 요리(AI 가 넣은 것도, 남은 음식도 아님)
+export function isUserDish(d) {
+  return Boolean(d && !d.ai && !d.leftover);
+}
+
+// AI 가 칸을 새로 채울 때 남기는 요리: 고정한 것, 이미 만든 것, (keepMine 이면) 사용자가 미리 적어 둔 것
+export function keptDish(d, keepMine = true) {
+  return Boolean(d && (d.locked || d.cookedAt || (keepMine && isUserDish(d))));
+}
+
+// 미리 적어 둔(아직 안 만든) 사용자 요리. keys 를 주면 그 칸만
+export function userPlanned(state, start, keys = null) {
+  return weekDishes(state, start)
+    .filter((x) => (!keys || keys.includes(x.key)) && isUserDish(x.dish) && !x.dish.cookedAt);
+}
+
+// 날짜·끼니를 정해 메뉴를 미리 적어 둔다(그 주가 아니어도 됨). 같은 이름이 이미 있으면 다시 넣지 않는다.
+export function planAhead(state, dateIso, mealKey, names) {
+  const start = M.weekStart(dateIso);
+  const key = M.slotKey(M.dayKeyOf(dateIso), mealKey);
+  let next = M.ensureWeek(state, start);
+  const slot = M.getSlot(M.getWeek(next, start), key);
+  const add = [];
+  for (const raw of names) {
+    const name = String(raw || '').trim();
+    if (!name || slot.dishes.some((d) => normName(d.name) === normName(name)) || add.some((d) => normName(d.name) === normName(name))) continue;
+    add.push({ id: M.uid('dish'), name });
+  }
+  next = M.setSlot(next, start, key, { ...slot, cook: true, dishes: [...slot.dishes, ...add] });
+  return { state: next, start, key, added: add.length };
+}
+
+// 오늘 주 다음부터 미리 적어 둔 메뉴가 있는 주: [{ start, dishes: [{key, dish}] }]
+export function plannedAhead(state, todayIso) {
+  const now = M.weekStart(todayIso);
+  return Object.keys(state.weeks || {})
+    .filter((w) => w > now)
+    .sort()
+    .map((w) => ({ start: w, dishes: userPlanned(state, w) }))
+    .filter((x) => x.dishes.length);
+}
+
+// AI 초안을 고른 칸에만 넣는다. 남기는 요리(keptDish)는 그대로 두되, AI 가 같은 이름으로
+// 돌려준 재료·역할·시간·열량을 비어 있는 곳에 채운다(미리 적어 둔 메뉴를 구체화). 나머지는 바꾼다.
+// keepMine=false 면(한 칸 다른 메뉴 받기) 고정·만든 요리만 남긴다.
+export function applyDraft(state, start, draft, keys, { keepMine = true } = {}) {
   let next = state;
   const usedMemos = new Set();
   for (const key of keys) {
@@ -500,10 +544,20 @@ export function applyDraft(state, start, draft, keys) {
     if (!found) continue;
     const week = M.getWeek(next, start);
     const slot = M.getSlot(week, key);
-    const locked = slot.dishes.filter((d) => d.locked);
     const servings = slotServings(next, slot);
+    const kept = slot.dishes.filter((d) => keptDish(d, keepMine)).map((d) => {
+      const same = found.dishes.find((x) => normName(x.name) === normName(d.name));
+      if (!same || d.leftover) return d;
+      return {
+        ...d,
+        ...(!d.role && same.role ? { role: same.role } : {}),
+        ...(!d.minutes && same.minutes ? { minutes: same.minutes } : {}),
+        ...(!d.ingredients?.length && same.ingredients?.length ? { ingredients: same.ingredients, servings: d.servings || servings } : {}),
+        ...(!d.kcal && same.kcal ? { kcal: same.kcal } : {}),
+      };
+    });
     const fresh = found.dishes
-      .filter((d) => !locked.some((l) => normName(l.name) === normName(d.name)))
+      .filter((d) => !kept.some((l) => normName(l.name) === normName(d.name)))
       .map((d) => {
         const memo = d.memoId ? next.memos.find((m) => m.id === d.memoId) : null;
         if (memo) usedMemos.add(memo.id);
@@ -521,7 +575,7 @@ export function applyDraft(state, start, draft, keys) {
       });
     next = {
       ...next,
-      weeks: { ...next.weeks, [start]: { ...week, slots: { ...week.slots, [key]: { ...slot, cook: true, dishes: [...locked, ...fresh] } } } },
+      weeks: { ...next.weeks, [start]: { ...week, slots: { ...week.slots, [key]: { ...slot, cook: true, dishes: [...kept, ...fresh] } } } },
     };
   }
   return {

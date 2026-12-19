@@ -405,6 +405,16 @@ figure.cover { margin-inline: 0; }
 .vid-box { display: grid; gap: 4px; margin-top: 6px; }
 .vid-box iframe { width: 100%; aspect-ratio: 16 / 9; border: 0; border-radius: 10px; background: #000; }
 .cook-media:empty { display: none; }
+/* 레시피 영상: 한 번 띄우면 단계 사이를 오가도 끊기지 않게 하나만 둔다 */
+.step-player { display: grid; gap: 4px; margin: 4px 0 10px; }
+.step-player:has(iframe) { position: sticky; top: -20px; z-index: 2; background: var(--surface); padding: 6px 0; }
+.step-player .vid-box { margin-top: 0; }
+.step-player .vid-ctl { align-items: center; gap: 10px; }
+.step-player .vid-note { margin: 0; }
+.steps li.now { background: var(--accent-soft); border-radius: 8px; margin-left: -6px; padding: 2px 6px; }
+.cook-video { display: grid; gap: 4px; }
+.cook-video p { margin: 0; }
+.cook-step-box { display: flex; flex-direction: column; gap: 14px; }
 .cook-media .step-img { max-width: none; }
 
 .rcp-grid { list-style: none; padding: 0; margin: 0 0 12px; display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
@@ -413,3 +423,9 @@ figure.cover { margin-inline: 0; }
 .rcp-card b, .rcp-card small { padding: 0 10px; }
 .rcp-card small { color: var(--muted); font-size: 12px; }
 .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+
+/* 미리 적어 둔 메뉴 */
+.linkish { background: none; border: 0; padding: 0; color: var(--accent); font: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
+.ahead ul li, .planned ul li { margin: 4px 0; }
+.planned { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
+.planned p { margin: 0 0 4px; }

@@ -8,6 +8,7 @@ import * as N from './nutrition.js';
 import './alerts.js'; // globalThis.sikdanAlerts (서비스 워커와 같이 씀)
 import * as NATIVE from './native.js'; // 안드로이드 앱에서만 일한다
 import * as MEDIA from './media.js';
+import * as PLAYER from './player.js'; // 레시피 영상을 앱 안에서 이어 보기
 import { createPlanner, progressText, sameKeys } from './planner.js';
 import { createStore, exportBackup, importBackup } from './store.js';
 
@@ -136,7 +137,11 @@ function openDialog(html, onMount, { cls = '', onClose = null } = {}) {
   const dlg = $('#dialog');
   dlg.innerHTML = `<form method="dialog" class="sheet">${html}</form>`;
   dlg.className = cls;
-  dlg.onclose = onClose;
+  // 창을 닫으면 틀어 둔 영상도 멈춘다(닫힌 창 안에서 소리가 계속 나지 않게)
+  dlg.onclose = () => {
+    onClose?.();
+    dlg.querySelectorAll('.vid-box').forEach((b) => { b.innerHTML = ''; });
+  };
   if (!dlg.open) dlg.showModal();
   dlg.onclick = (e) => { if (e.target === dlg) dlg.close(); };
   onMount?.(dlg.querySelector('form'), () => dlg.close());
@@ -637,10 +642,53 @@ function renderPlan(s) {
       <tbody>${rows}</tbody></table>
     <div class="row center wrap">
       ${ui.weekOffset !== 0 ? '<button class="btn ghost" id="wk-now">이번 주로</button>' : ''}
+      <button type="button" class="btn ghost" id="ahead-open">${icon('plus')}날짜 정해 미리 적기</button>
       <button type="button" class="btn ghost" id="batch-open">${icon('timer')}반찬 몰아 만들기</button>
       <button type="button" class="btn ghost" id="helios-open">${icon('send')}하루판으로 보내기</button>
       <a class="btn ghost" href="#/recipes">${icon('memo')}레시피 보관함</a>
-    </div>`;
+    </div>
+    ${aheadHtml(s, start)}`;
+}
+
+// 앞으로의 주에 미리 적어 둔 메뉴(보고 있는 주는 빼고)
+function aheadHtml(s, shown) {
+  const weeks = K.plannedAhead(s, today()).filter((w) => w.start !== shown);
+  if (!weeks.length) return '<p class="muted small center">다른 주에도 메뉴를 미리 적어 둘 수 있어요. 그 주 식단 계획 때 AI가 재료·장볼 것·레시피로 채워요.</p>';
+  return `<section class="card ahead"><h3>미리 적어 둔 메뉴</h3><p class="muted small">그 주 식단 계획 때 AI가 그대로 두고 재료·장볼 것·레시피를 채워요.</p>
+    <ul class="plain">${weeks.map((w) => `<li><button type="button" class="linkish" data-goweek="${w.start}"><b>${M.weekLabel(w.start)}</b></button> <small class="muted">${esc(w.dishes.map((x) => `${x.day.label} ${x.dish.name}`).join(', '))}</small></li>`).join('')}</ul></section>`;
+}
+
+// 날짜와 끼니를 정해 메뉴를 미리 적는다(몇 주 뒤라도)
+function openAhead(defDate) {
+  const s = store.get();
+  const meals = M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key));
+  const def = meals.find((m) => m.key === 'dinner') || meals[0];
+  openDialog(`
+    <h2>날짜 정해 미리 적기</h2>
+    <p class="muted small">먹고 싶은 날의 메뉴를 적어 두면 식단표 그 칸에 들어가요. 그 주 식단 계획 때 AI가 이 메뉴는 그대로 두고 재료·장볼 것·레시피를 채워요.</p>
+    <div class="grid2">
+      <label>날짜<input name="date" type="date" required value="${esc(defDate)}" min="${esc(today())}"></label>
+      <label>끼니<select name="meal">${meals.map((m) => `<option value="${m.key}" ${m === def ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+    </div>
+    <label>메뉴 <small class="muted">한 줄에 하나</small><textarea name="dishes" rows="3" placeholder="갈비찜&#10;잡채"></textarea></label>
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button><button type="button" class="btn" data-act="save">적어 두기</button></div>`, (form, close) => {
+    form.querySelector('[data-act="save"]').onclick = () => {
+      const f = new FormData(form);
+      const date = String(f.get('date') || '');
+      const names = String(f.get('dishes') || '').split('\n').map((x) => x.trim()).filter(Boolean);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return toast('날짜를 골라 주세요.');
+      if (!names.length) return toast('메뉴를 적어 주세요.');
+      let r;
+      store.update((st) => {
+        r = K.planAhead(st, date, String(f.get('meal')), names);
+        return r.state;
+      });
+      close();
+      ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), r.start) / 7);
+      render();
+      toast(`${M.formatMonthDay(date)} ${slotName(r.key).split(' ')[1]}에 ${names.join(', ')}을(를) 적어 뒀어요.`, 3500);
+    };
+  });
 }
 
 bind.plan = (s) => {
@@ -654,6 +702,10 @@ bind.plan = (s) => {
   $('#wk-next').onclick = () => { ui.weekOffset++; render(); };
   $('#wk-now')?.addEventListener('click', () => { ui.weekOffset = 0; render(); });
   $('#batch-open').onclick = () => openBatch(start);
+  $('#ahead-open').onclick = () => openAhead(start > today() ? start : M.addDays(today(), 7));
+  document.querySelectorAll('[data-goweek]').forEach((b) => {
+    b.onclick = () => { ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), b.dataset.goweek) / 7); render(); };
+  });
   $('#helios-open').onclick = () => openHelios(start);
   document.querySelectorAll('.cell').forEach((c) => {
     c.onclick = () => editSlot(start, c.dataset.key);
@@ -787,7 +839,7 @@ function editSlot(start, key) {
       <div><b>${esc(d.name)}</b>${info(d) ? `<small class="muted">${esc(info(d))}</small>` : ''}</div>
       <div class="row"><button type="button" class="btn small" data-recipe="${d.id}">${d.leftover ? '보기' : '레시피'}</button>
       <button type="button" class="btn ghost small ${d.locked ? 'on' : ''}" data-lock="${d.id}" aria-pressed="${d.locked ? 'true' : 'false'}">${icon('lock')}${d.locked ? '고정됨' : '고정'}</button></div></li>`).join('')}</ul>` : ''}
-    <label>메뉴 <small class="muted">한 줄에 하나</small><textarea name="dishes" rows="3" placeholder="김치찌개&#10;계란말이">${esc(slot.dishes.map((d) => d.name).join('\n'))}</textarea></label>
+    <label>메뉴 <small class="muted">한 줄에 하나 · 직접 적은 메뉴는 식단 계획 때 AI가 그대로 두고 재료·레시피를 채워요</small><textarea name="dishes" rows="3" placeholder="김치찌개&#10;계란말이">${esc(slot.dishes.map((d) => d.name).join('\n'))}</textarea></label>
     ${waiting.length ? `<div class="pick"><p class="small muted">메모함에서 넣기</p><div class="chips">${waiting.map((m) => `<button type="button" class="chip add" data-memo="${m.id}">${icon('plus')}${esc(m.dish || m.title)}</button>`).join('')}</div></div>` : ''}
     <div class="grid2">
       <label>이 끼니 인원<input name="servings" type="number" min="1" max="20" value="${servings}"></label>
@@ -858,7 +910,7 @@ function editSlot(start, key) {
       const wish = String(form.elements.wish.value || '').trim();
       const draft = await runAI(e.currentTarget, () => AI.rerollSlotAI(store.get(), start, key, wish, today()));
       if (!draft) return;
-      store.update((st) => K.applyDraft(st, start, draft, [key]));
+      store.update((st) => K.applyDraft(st, start, draft, [key], { keepMine: false }));
       editSlot(start, key);
       toast(`${slotName(key)} 메뉴를 바꿨어요.`);
     };
@@ -906,20 +958,32 @@ function coverHtml(recipe) {
     ${v ? `<a class="video-row" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer"><img loading="lazy" referrerpolicy="no-referrer" alt="" src="${esc(MEDIA.youtubeThumb(v.id, 'mqdefault'))}" onerror="this.remove()">${icon('play', 'tiny')}<span>${esc(v.title || '유튜브 영상')}</span></a>` : ''}`;
 }
 
-// 한 단계의 사진과 영상 구간 버튼
-function stepMediaHtml(recipe, i) {
+// 한 단계의 사진과 영상 구간 버튼(누르면 위쪽 영상이 그 구간으로 옮겨 간다)
+function stepMediaHtml(recipe, i, { seekChip = true } = {}) {
   const img = recipe.stepImages?.[i];
-  const t = recipe.stepTimes?.[i];
+  const t = PLAYER.seekFor(recipe.stepTimes, i);
   const v = recipe.video;
   return `${img ? `<img class="step-img" loading="lazy" referrerpolicy="no-referrer" alt="${i + 1}단계 사진" src="${esc(img)}" onerror="this.remove()">` : ''}
-    ${v && Number.isFinite(t) ? `<button type="button" class="chip vid" data-vid="${esc(v.id)}" data-t="${t}">${icon('play', 'tiny')}영상 ${MEDIA.formatTime(t)}부터</button><div class="vid-box"></div>` : ''}`;
+    ${seekChip && v && t != null ? `<button type="button" class="chip vid" data-seek="${t}" data-step="${i}">${icon('play', 'tiny')}영상 ${MEDIA.formatTime(t)}부터</button>` : ''}`;
+}
+
+// 레시피 영상 자리(앱 안에서 재생). 한 번 띄우면 단계를 눌러도 끊기지 않고 그 구간으로만 옮긴다.
+function videoPanelHtml(recipe, { label = '영상 보며 따라 하기' } = {}) {
+  const v = recipe?.video;
+  if (!v?.id) return '';
+  const timed = PLAYER.hasStepTimes(recipe);
+  return `<div class="step-player" data-vid="${esc(v.id)}">
+    <div class="vid-box"></div>
+    <div class="row wrap vid-ctl"><button type="button" class="btn ghost small" data-play>${icon('play', 'tiny')}${esc(label)}</button>
+      <a class="small" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">유튜브에서 열기</a></div>
+    <p class="muted small vid-note">${timed ? '단계를 누르면 영상이 그 장면으로 옮겨 가요.' : '이 영상은 단계별 구간을 아직 몰라요. 처음부터 재생돼요.'}</p>
+  </div>`;
 }
 
 function stepsHtml(recipe) {
   const credit = recipe.stepImages?.some(Boolean) ? MEDIA.hostOf(recipe.imagePage || recipe.stepImages.find(Boolean)) : '';
-  return `<h3>만드는 순서</h3><ol class="steps">${recipe.steps.map((x, i) => `<li><p>${esc(x)}</p>${stepMediaHtml(recipe, i)}</li>`).join('')}</ol>
-    ${credit ? `<p class="muted small">단계 사진 출처: ${esc(credit)}</p>` : ''}
-    ${recipe.video && !recipe.stepTimes?.some((t) => Number.isFinite(t)) ? `<p class="small"><a href="${esc(recipe.video.url)}" target="_blank" rel="noopener noreferrer">${icon('play', 'tiny')}영상으로 따라 하기</a></p>` : ''}`;
+  return `<h3>만드는 순서</h3>${videoPanelHtml(recipe)}<ol class="steps">${recipe.steps.map((x, i) => `<li data-li="${i}"><p>${esc(x)}</p>${stepMediaHtml(recipe, i)}</li>`).join('')}</ol>
+    ${credit ? `<p class="muted small">단계 사진 출처: ${esc(credit)}</p>` : ''}`;
 }
 
 // 레시피 창 아래쪽(대체 재료·순서·요령·출처)
@@ -933,20 +997,48 @@ function recipeDetailHtml(recipe) {
     ${recipe ? `<p class="muted small">${recipe.web ? '웹에서 찾은 레시피를 AI가 인분에 맞게 정리했어요. 출처와 다를 수 있으니 간과 익힘은 맛보며 맞춰 주세요.' : recipe.fellBack ? '웹 검색이 안 돼서 AI가 직접 쓴 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.' : 'AI가 만든 레시피예요. 간과 익힘은 맛보며 맞춰 주세요.'}</p>` : ''}`;
 }
 
-// 단계 영상 버튼: 그 자리에서 그 구간부터 재생(다시 누르면 닫기)
-function bindVideos(root) {
-  root.querySelectorAll('[data-vid]').forEach((b) => {
-    b.onclick = () => {
-      const box = b.nextElementSibling;
-      if (!box) return;
-      const open = Boolean(box.innerHTML);
-      root.querySelectorAll('.vid-box').forEach((x) => { x.innerHTML = ''; });
-      if (open) return;
-      const t = Number(b.dataset.t) || 0;
-      box.innerHTML = `<iframe src="${esc(MEDIA.embedUrl(b.dataset.vid, t))}" title="요리 영상" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="strict-origin-when-cross-origin"></iframe>
-        <a class="small" href="${esc(MEDIA.watchUrl(b.dataset.vid, t))}" target="_blank" rel="noopener noreferrer">유튜브에서 열기</a>`;
+// 레시피 창의 영상: 처음 누를 때 띄우고, 그 뒤로는 같은 플레이어를 단계 구간으로만 옮긴다.
+// 재생 중에는 지금 나오는 단계를 표시한다.
+function bindVideos(root, recipe) {
+  const panel = root.querySelector('.step-player');
+  if (!panel || !recipe?.video?.id) return null;
+  const box = panel.querySelector('.vid-box');
+  let player = null;
+  const mark = (i) => {
+    root.querySelectorAll('[data-li]').forEach((li) => li.classList.toggle('now', Number(li.dataset.li) === i));
+  };
+  const open = (t = 0) => {
+    if (!player) {
+      player = PLAYER.mountPlayer(box, {
+        id: recipe.video.id,
+        start: t,
+        native: NATIVE.isNative(),
+        onTime: (sec) => mark(PLAYER.stepAt(recipe.stepTimes, sec)),
+        onError: () => {
+          const note = panel.querySelector('.vid-note');
+          if (note) note.textContent = '이 영상은 앱 안에서 틀 수 없어요. 유튜브에서 열어 주세요.';
+        },
+      });
+      const btn = panel.querySelector('[data-play]');
+      if (btn) btn.hidden = true;
+      panel.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    } else player.seek(t);
+  };
+  panel.querySelector('[data-play]')?.addEventListener('click', () => open(PLAYER.seekFor(recipe.stepTimes, 0) ?? 0));
+  // 대표 사진이 영상 썸네일이면 눌렀을 때 유튜브로 나가지 않고 여기서 튼다
+  root.querySelectorAll('.cover.video').forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      open(PLAYER.seekFor(recipe.stepTimes, 0) ?? 0);
     };
   });
+  root.querySelectorAll('[data-seek]').forEach((b) => {
+    b.onclick = () => {
+      open(Number(b.dataset.seek) || 0);
+      mark(Number(b.dataset.step));
+    };
+  });
+  return { get player() { return player; }, open };
 }
 
 // 레시피를 다시 찾을 때 보관함 표시·만든 횟수는 그대로 둔다(같은 레시피를 쓰는 다른 끼니도 같이 바뀜)
@@ -1010,7 +1102,7 @@ function openRecipe(start, key, dishId, opts = {}) {
     form.querySelectorAll('[data-srv]').forEach((b) => {
       b.onclick = () => openRecipe(start, key, dishId, { servings: Math.max(1, servings + Number(b.dataset.srv)) });
     });
-    bindVideos(form);
+    bindVideos(form, recipe);
     form.querySelector('[data-act="keep"]')?.addEventListener('click', () => {
       store.update((st) => K.setRecipeSaved(st, recipe.id, !recipe.saved));
       openRecipe(start, key, dishId, { servings: opts.servings, notice: recipe.saved ? '보관함에서 뺐어요.' : '레시피 보관함에 넣었어요.' });
@@ -1167,44 +1259,82 @@ async function keepAwake(on) {
   }
 }
 
+// 요리 모드: 한 단계씩 크게 보여 준다. 레시피 영상이 있으면 위에 한 번만 띄워 두고,
+// 이전·다음으로 단계를 옮기면 영상도 끊기지 않고 그 단계 구간으로 옮겨 간다.
 function openCookMode(start, key, dishId, servings, step = 0) {
   const s = store.get();
   const dish = K.findDish(s, start, key, dishId);
   const recipe = dish?.recipeId ? s.recipes[dish.recipeId] : null;
   if (!recipe) return;
   const steps = recipe.steps;
-  const i = Math.min(Math.max(0, step), steps.length - 1);
-  const timers = E.stepTimers(steps[i]);
+  const clamp = (n) => Math.min(Math.max(0, n), steps.length - 1);
+  let i = clamp(step);
   const factor = servings / (recipe.servings || servings);
   const ings = recipe.ingredients.map((x) => ({ ...x, qty: x.qty == null ? null : Math.round(x.qty * factor * 100) / 100 }));
+  const video = recipe.video?.id ? recipe.video : null;
+  const timed = PLAYER.hasStepTimes(recipe);
+  let player = null;
+  const stepHtml = (n) => {
+    const timers = E.stepTimers(steps[n]);
+    return `<div class="row between"><b>${esc(dish.name)} <small class="muted">${servings}인분</small></b><span class="muted">${n + 1} / ${steps.length}</span></div>
+      <div class="bar"><i style="width:${Math.round(((n + 1) / steps.length) * 100)}%"></i></div>
+      <p class="cook-step">${esc(steps[n])}</p>
+      <div class="cook-media">${stepMediaHtml(recipe, n)}</div>
+      ${video && timed && PLAYER.seekFor(recipe.stepTimes, n) == null ? '<p class="muted small">이 단계는 영상 구간을 몰라서 영상은 그대로 둬요.</p>' : ''}
+      ${timers.length ? `<div class="row wrap">${timers.map((tm) => `<button type="button" class="btn ghost" data-timer="${tm.seconds}" data-label="${esc(tm.label)}">${icon('timer')}${esc(tm.label)} 재기</button>`).join('')}</div>` : ''}
+      <div class="row between cook-nav">
+        <button type="button" class="btn ghost" data-go="${n - 1}" ${n === 0 ? 'disabled' : ''}>${icon('left')}이전</button>
+        ${n < steps.length - 1
+          ? `<button type="button" class="btn" data-go="${n + 1}">다음${icon('right')}</button>`
+          : `<button type="button" class="btn" data-act="done">${icon('check')}요리 완료</button>`}
+      </div>`;
+  };
+  const videoHtml = video ? `<div class="cook-video"><div class="vid-box" id="cook-player"></div>
+      <p class="muted small">${timed ? '이전·다음을 누르면 영상이 그 단계 장면으로 옮겨 가요.' : '이 영상은 단계별 구간을 아직 몰라요. 처음부터 재생돼요.'} <a href="${esc(video.url)}" target="_blank" rel="noopener noreferrer">유튜브에서 열기</a></p></div>` : '';
+  const close = () => {
+    keepAwake(false);
+    player?.destroy();
+    player = null;
+  };
   openDialog(`
     <div class="cook-mode">
-      <div class="row between"><b>${esc(dish.name)} <small class="muted">${servings}인분</small></b><span class="muted">${i + 1} / ${steps.length}</span></div>
-      <div class="bar"><i style="width:${Math.round(((i + 1) / steps.length) * 100)}%"></i></div>
-      <p class="cook-step">${esc(steps[i])}</p>
-      <div class="cook-media">${stepMediaHtml(recipe, i)}</div>
-      ${timers.length ? `<div class="row wrap">${timers.map((tm) => `<button type="button" class="btn ghost" data-timer="${tm.seconds}" data-label="${esc(tm.label)}">${icon('timer')}${esc(tm.label)} 재기</button>`).join('')}</div>` : ''}
+      ${videoHtml}
+      <div id="cook-step" class="cook-step-box">${stepHtml(i)}</div>
       <div id="cook-timers" class="cook-timers"></div>
       <details><summary>재료 보기</summary><ul class="ing-list">${ings.map((x) => `<li><span>${esc(x.name)}</span><small>${esc(M.formatQty(x))}</small></li>`).join('')}</ul></details>
-      <div class="row between cook-nav">
-        <button type="button" class="btn ghost" data-go="${i - 1}" ${i === 0 ? 'disabled' : ''}>${icon('left')}이전</button>
-        ${i < steps.length - 1
-          ? `<button type="button" class="btn" data-go="${i + 1}">다음${icon('right')}</button>`
-          : `<button type="button" class="btn" data-act="done">${icon('check')}요리 완료</button>`}
-      </div>
       <div class="row center"><button value="cancel" class="btn ghost small">요리 모드 닫기</button></div>
       <p class="muted small center">요리하는 동안 화면이 꺼지지 않게 해 둘게요. 타이머는 단계를 넘겨도 계속 돌아가요.</p>
     </div>`, (form) => {
-    form.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => openCookMode(start, key, dishId, servings, Number(b.dataset.go)); });
-    bindVideos(form);
-    form.querySelectorAll('[data-timer]').forEach((b) => { b.onclick = () => startTimer(Number(b.dataset.timer), b.dataset.label, dish.name); });
-    form.querySelector('[data-act="done"]')?.addEventListener('click', () => {
-      keepAwake(false);
-      const notice = cookAndReport(start, key, dishId, servings);
-      openRecipe(start, key, dishId, { servings, notice });
-    });
+    const box = form.querySelector('#cook-step');
+    const bindStep = () => {
+      box.querySelectorAll('[data-go]').forEach((b) => { b.onclick = () => go(Number(b.dataset.go)); });
+      box.querySelectorAll('[data-seek]').forEach((b) => { b.onclick = () => player?.seek(Number(b.dataset.seek) || 0); });
+      box.querySelectorAll('[data-timer]').forEach((b) => { b.onclick = () => startTimer(Number(b.dataset.timer), b.dataset.label, dish.name); });
+      box.querySelector('[data-act="done"]')?.addEventListener('click', () => {
+        close();
+        const notice = cookAndReport(start, key, dishId, servings);
+        openRecipe(start, key, dishId, { servings, notice });
+      });
+    };
+    // 단계 화면만 새로 그리고 영상 자리는 그대로 둔다
+    const go = (n) => {
+      i = clamp(n);
+      box.innerHTML = stepHtml(i);
+      bindStep();
+      const t = PLAYER.seekFor(recipe.stepTimes, i);
+      if (player && t != null) player.seek(t);
+    };
+    if (video) {
+      player = PLAYER.mountPlayer(form.querySelector('#cook-player'), {
+        id: video.id,
+        start: PLAYER.seekFor(recipe.stepTimes, i) ?? 0,
+        native: NATIVE.isNative(),
+        autoplay: false,
+      });
+    }
+    bindStep();
     paintTimers();
-  }, { cls: 'full', onClose: () => keepAwake(false) });
+  }, { cls: 'full', onClose: close });
   keepAwake(true);
 }
 
@@ -1464,6 +1594,14 @@ bind.shop = (s) => {
 
 // ---------- 식단 계획 ----------
 
+// 식단 계획에서 보여 줄 '미리 적어 둔 메뉴'
+function plannedList(s, start) {
+  const list = K.userPlanned(s, start);
+  if (!list.length) return '';
+  return `<div class="planned"><p class="small"><b>미리 적어 둔 메뉴</b> <small class="muted">고른 칸에 있으면 AI가 그대로 두고 재료·레시피를 채워요</small></p>
+    <ul class="plain">${list.map((x) => `<li><small class="muted">${x.day.label} ${x.meal.label}</small> ${esc(x.dish.name)}${x.dish.recipeId ? ' <small class="ok">레시피 있음</small>' : ''}</li>`).join('')}</ul></div>`;
+}
+
 const CHECKUP_STEPS = ['지난주 돌아보기', '냉장고 확인', '요리할 칸', '먹고 싶은 메뉴', 'AI 식단 짜기', '끝'];
 
 // 계획하는 주가 이번 주면 이미 지난 날은 고르지 않는다.
@@ -1495,7 +1633,9 @@ function renderPlanJob(s, c) {
       <p class="muted small">지금은 고른 칸만 식단표에 표시하고 메뉴는 직접 적을 수 있어요.</p>
       <div class="row"><button type="button" class="btn" id="ck-manual">칸만 정하고 끝내기</button></div>`;
   }
-  const intro = `<p>요리할 칸 ${c.keys.length}개, 꼭 넣을 메뉴 ${c.memoIds.length}개로 식단을 짜고, 메뉴마다 ${s.settings.webRecipe === false ? '레시피' : '웹·유튜브에서 레시피와 사진·영상'}도 찾아 둬요. 냉장고에서 기한이 가까운 재료를 먼저 쓰고, 재료를 여러 끼니에 나눠 쓰게 해요.</p>
+  const planned = K.userPlanned(s, c.target, c.keys);
+  const mineNames = new Set(planned.map((x) => K.normName(x.dish.name)));
+  const intro = `${planned.length ? `<p class="notice">미리 적어 둔 메뉴 ${planned.length}개(${esc(planned.slice(0, 4).map((x) => x.dish.name).join(', '))}${planned.length > 4 ? ' 등' : ''})는 그대로 두고, 재료·장볼 것·레시피를 채워요.</p>` : ''}<p>요리할 칸 ${c.keys.length}개, 꼭 넣을 메뉴 ${c.memoIds.length}개로 식단을 짜고, 메뉴마다 ${s.settings.webRecipe === false ? '레시피' : '웹·유튜브에서 레시피와 사진·영상'}도 찾아 둬요. 냉장고에서 기한이 가까운 재료를 먼저 쓰고, 재료를 여러 끼니에 나눠 쓰게 해요.</p>
     <p class="muted small">몇 분 걸려요. 다른 화면을 보거나 다른 앱을 써도 되고, 다 짜지면 알림으로 알려 드려요.</p>`;
   if (!mine || (changed && job.status !== 'running')) {
     return `${changed ? '<p class="notice">요리할 칸이나 메뉴를 바꿨어요. 다시 짜 주세요.</p>' : ''}${intro}
@@ -1505,7 +1645,7 @@ function renderPlanJob(s, c) {
   const done = Object.keys(job.recipes || {}).length + (job.failed || []).length;
   const draftList = job.draft ? `${job.draft.note ? `<p class="notice">${esc(job.draft.note)}</p>` : ''}
     <ul class="draft">${job.draft.slots.map((x) => `<li><small class="muted">${slotName(x.slot)}</small>
-      <div>${x.dishes.map((d) => { const r = job.recipes?.[K.normName(d.name)]; const cv = r && MEDIA.coverOf(r); return `<span class="dish-chip">${cv ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(cv.src)}" onerror="this.remove()">` : ''}${esc(d.name)}${d.role ? ` <small>${K.ROLES[d.role]}</small>` : ''}${d.minutes ? ` <small>${d.minutes}분</small>` : ''}${d.memoId ? ' <small>메모</small>' : ''}${r ? ` <small class="ok">레시피${r.video ? '·영상' : ''}</small>` : ''}</span>`; }).join('')}</div></li>`).join('')}</ul>` : '';
+      <div>${x.dishes.map((d) => { const r = job.recipes?.[K.normName(d.name)]; const cv = r && MEDIA.coverOf(r); return `<span class="dish-chip">${cv ? `<img alt="" loading="lazy" referrerpolicy="no-referrer" src="${esc(cv.src)}" onerror="this.remove()">` : ''}${esc(d.name)}${d.role ? ` <small>${K.ROLES[d.role]}</small>` : ''}${d.minutes ? ` <small>${d.minutes}분</small>` : ''}${d.memoId ? ' <small>메모</small>' : ''}${mineNames.has(K.normName(d.name)) ? ' <small>미리 적음</small>' : ''}${r ? ` <small class="ok">레시피${r.video ? '·영상' : ''}</small>` : ''}</span>`; }).join('')}</div></li>`).join('')}</ul>` : '';
   if (job.status === 'running') {
     return `<div class="plan-progress"><span class="spin" aria-hidden="true"></span><div><b>${esc(progressText(job))}</b>
         <small class="muted">다른 화면이나 다른 앱을 써도 계속 짜요. 다 되면 알려 드릴게요.</small></div></div>
@@ -1520,7 +1660,7 @@ function renderPlanJob(s, c) {
   const failed = job.failed || [];
   return `${draftList}
     ${failed.length ? `<p class="muted small">레시피를 못 찾은 메뉴: ${esc(failed.join(', '))}. 식단표에서 그 칸을 눌러 다시 찾을 수 있어요.${job.warning ? ` (${esc(job.warning)})` : ''}</p>` : ''}
-    <p class="muted small">넣으면 고른 칸에 있던 메뉴는 고정한 것만 남고 바뀌어요. 찾은 레시피도 같이 들어가요. 넣은 뒤에도 칸마다 고정하거나 다른 메뉴로 바꿀 수 있어요.</p>
+    <p class="muted small">넣으면 고른 칸에서 고정했거나 직접 적어 둔 메뉴는 남고, 나머지만 바뀌어요. 찾은 레시피도 같이 들어가요. 넣은 뒤에도 칸마다 고정하거나 다른 메뉴로 바꿀 수 있어요.</p>
     <div class="row center"><button type="button" class="btn ghost" id="ck-draft">${icon('spark')}다시 짜기</button><button type="button" class="btn" id="ck-apply">식단표에 넣기</button></div>`;
 }
 
@@ -1550,7 +1690,8 @@ function renderCheckup(s) {
       <table class="slotpick"><thead><tr><th></th>${meals.map((m) => `<th>${m.label}</th>`).join('')}</tr></thead><tbody>
       ${M.DAYS.map((d, i) => { const gone = past.includes(d.key); return `<tr${gone ? ' class="muted"' : ''}><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''} ${gone ? 'disabled' : ''}></td>`; }).join('')}</tr>`; }).join('')}
       </tbody></table>
-      <p class="muted small">요리할 칸 ${c.keys.length}개 · 끼니별 인원은 식단표에서 칸을 눌러 바꿔요(기본 ${s.settings.people}명).</p>`;
+      <p class="muted small">요리할 칸 ${c.keys.length}개 · 끼니별 인원은 식단표에서 칸을 눌러 바꿔요(기본 ${s.settings.people}명).</p>
+      ${plannedList(s, c.target)}`;
   } else if (c.step === 3) {
     const waiting = s.memos.filter((m) => m.status === 'waiting');
     body = `<p>이번 식단에 꼭 넣을 메뉴를 메모함에서 골라요.</p>
@@ -1560,7 +1701,9 @@ function renderCheckup(s) {
     body = renderPlanJob(s, c);
   } else {
     const left = s.shopping && s.shopping.week === c.target ? s.shopping.items.length : 0;
-    body = `<p class="notice">${M.weekLabel(c.target)} 식단을 식단표에 넣었어요.${left ? ` 장볼 것이 ${left}개예요.` : ''}</p>
+    const mine = K.userPlanned(s, c.target, c.keys);
+    const withRecipe = mine.filter((x) => x.dish.recipeId).length;
+    body = `<p class="notice">${M.weekLabel(c.target)} 식단을 식단표에 넣었어요.${left ? ` 장볼 것이 ${left}개예요.` : ''}${mine.length ? ` 미리 적어 둔 메뉴 ${mine.length}개 중 ${withRecipe}개에 레시피를 붙였어요.` : ''}</p>
       <p class="small">식단표에서 칸을 누르면 레시피를 보고, 고정하거나 AI로 다른 메뉴로 바꿀 수 있어요. 요리를 마치면 레시피 창의 '요리 완료'로 재고에서 빼요.</p>
       <div class="row center"><button type="button" class="btn ghost" id="ck-plan">식단표 보기</button><a class="btn" href="#/shop" id="ck-shop">장보기 목록</a></div>`;
   }
@@ -1699,7 +1842,7 @@ function openSavedRecipe(id, opts = {}) {
     form.querySelectorAll('[data-srv]').forEach((b) => {
       b.onclick = () => openSavedRecipe(id, { servings: Math.max(1, servings + Number(b.dataset.srv)) });
     });
-    bindVideos(form);
+    bindVideos(form, r);
     form.querySelector('[data-act="unsave"]').onclick = () => {
       store.update((st) => K.setRecipeSaved(st, id, false));
       close();
@@ -1863,7 +2006,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.6 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.7 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {

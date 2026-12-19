@@ -426,7 +426,7 @@ function fridgeLines(state, today) {
   }).filter((x) => x.daysLeft == null || x.daysLeft >= 0);
 }
 
-function slotLines(state, start, keys) {
+function slotLines(state, start, keys, { keepMine = true } = {}) {
   const s = state.settings;
   return keys.map((key) => {
     const [dayKey, mealKey] = key.split('-');
@@ -434,7 +434,8 @@ function slotLines(state, start, keys) {
     const slot = M.getSlot(M.getWeek(state, start), key);
     const weekend = dayKey === 'sat' || dayKey === 'sun';
     const style = K.slotStyle(s, dayKey, slot);
-    const locked = slot.dishes.filter((d) => d.locked).map((d) => d.name);
+    // 고정했거나 사용자가 미리 적어 둔 요리는 AI 가 바꾸지 않고 구체화만 한다
+    const locked = slot.dishes.filter((d) => K.keptDish(d, keepMine) && !d.leftover).map((d) => d.name);
     return {
       slot: key,
       when: `${M.formatMonthDay(M.addDays(start, idx))}(${M.DAYS[idx].label}) ${M.MEALS.find((m) => m.key === mealKey)?.label}`,
@@ -447,14 +448,14 @@ function slotLines(state, start, keys) {
 }
 
 // 식단 초안에 넘길 자료
-export function draftContext(state, start, keys, memoIds, today) {
+export function draftContext(state, start, keys, memoIds, today, { keepMine = true } = {}) {
   const history = K.ratingHistory(state);
   const memos = state.memos
     .filter((m) => memoIds.includes(m.id))
     .map((m) => ({ id: m.id, menu: m.dish || m.title, ...(m.ingredients?.length ? { ingredients: m.ingredients } : {}) }));
   return {
     week: M.weekLabel(start),
-    slots: slotLines(state, start, keys),
+    slots: slotLines(state, start, keys, { keepMine }),
     fridge: fridgeLines(state, today),
     staples: state.settings.staples,
     dislikes: state.settings.dislikes,
@@ -478,7 +479,7 @@ const DRAFT_RULES = `규칙(앞에 있을수록 중요):
 6. maxMinutes 가 있는 칸은 그 시간 안에 만들 수 있는 요리로 합니다.
 7. dislikes 재료는 쓰지 않습니다. disliked 메뉴는 넣지 않고, liked 메뉴는 가끔 넣어도 좋습니다.
 8. staples(기본 양념)는 집에 있다고 보고 ingredients 에 적지 않습니다.
-9. keep 에 있는 요리는 이미 정해진 것이니 다시 적지 말고, 나머지만 채웁니다.
+9. keep 에 있는 요리는 사용자가 미리 정했거나 고정한 것입니다. 바꾸거나 빼지 말고 이름을 그대로 그 칸 dishes 에 넣어 role·minutes·kcal·ingredients 를 채운 뒤, 칸 style 에 모자란 요리만 더합니다. keep 요리의 재료도 냉장고 재료를 먼저 쓰고 다른 끼니와 나눠 쓰는 계획(규칙 2, 4)에 넣습니다.
 10. 요리마다 ingredients 에 그 끼니 인원(servings) 기준 양을 숫자와 단위(g, 개, 모, 단, ml, 큰술 등)로 적습니다. 밥(쌀)은 적지 않습니다.
 11. kcal 에는 그 요리 1인분의 대략 열량(밥 빼고)을 적습니다.
 12. leftovers 는 이미 만들어 둔 음식입니다. 기한(useBy) 안 끼니에서는 그만큼 요리를 줄여도 됩니다(다시 만들지 않음).
@@ -642,7 +643,7 @@ export async function rerollSlotAI(state, start, key, wish, today, fetchImpl) {
   const others = K.weekDishes(state, start).filter((x) => x.key !== key).map((x) => x.dish.name);
   const current = M.getSlot(M.getWeek(state, start), key).dishes.map((d) => d.name);
   const memoIds = state.memos.filter((m) => m.status === 'waiting').map((m) => m.id);
-  const ctx = { ...draftContext(state, start, [key], [], today), otherSlotsThisWeek: others };
+  const ctx = { ...draftContext(state, start, [key], [], today, { keepMine: false }), otherSlotsThisWeek: others };
   const draft = await askJson(state.settings, rerollPrompt(ctx, key, current, wish), (d) => validateDraft(d, [key], memoIds), fetchImpl);
   return draft;
 }
