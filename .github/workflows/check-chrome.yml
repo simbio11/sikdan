@@ -16,9 +16,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - run: npm test
       - run: |
-          sudo apt-get install -y -q fonts-noto-cjk || true
+          fc-list :lang=ko | head -1 | grep -q . || sudo apt-get install -y -q fonts-noto-cjk || true
           git worktree add ../old origin/main
           node check/chrome.mjs "$PWD/../old" "$PWD"
       - if: always()

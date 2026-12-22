@@ -107,8 +107,9 @@ try {
   ok('다시 시도한 뒤 원래 기록 + 새 메모', s.memos.map((m) => m.title).join('|') === '다시 열린 뒤 적은 메모|예전 메모 김치찌개', JSON.stringify(s.memos.map((m) => m.title)));
 
   // 3) 저장 공간 모자람(크롬이 실제로 저장을 취소하게)
-  const { usage } = await cdp('Storage.getUsageAndQuota', { origin: ORIGIN });
-  await cdp('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: Math.max(1, Math.floor(usage)) });
+  // 크롬은 남은 공간을 30초쯤 기억해 두므로 그만큼 기다린다
+  await cdp('Storage.overrideQuotaForOrigin', { origin: ORIGIN, quotaSize: 1000 });
+  await sleep(33000);
   await memo('공간 없을 때 적은 메모 ' + '가'.repeat(400000));
   await run(`window.scrollTo(0, 0)`);
   const t = await text();
