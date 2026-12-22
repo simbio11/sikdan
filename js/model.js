@@ -92,6 +92,7 @@ export function normalizeState(raw) {
     shopping: isObj(raw.shopping) && Array.isArray(raw.shopping.items) ? raw.shopping : null,
     leftovers: Array.isArray(raw.leftovers) ? raw.leftovers.filter(isObj) : [],
     purchases: Array.isArray(raw.purchases) ? raw.purchases.filter(isObj) : [],
+    ...(isObj(raw.helios) ? { helios: raw.helios } : {}), // 헬리오스에서 가져온 식단 기록(helios.js)
     settings: { ...base.settings, ...(isObj(raw.settings) ? raw.settings : {}) },
     ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
   };
@@ -394,6 +395,7 @@ export function ensureWeek(state, startIso) {
 
 export function setSlot(state, startIso, key, slot) {
   const week = getWeek(state, startIso);
+  const prev = getSlot(week, key);
   const dishes = (slot.dishes || [])
     .map((d) => (typeof d === 'string' ? { id: uid('dish'), name: d } : d))
     .map((d) => ({ ...d, name: String(d.name).trim() }))
@@ -402,12 +404,12 @@ export function setSlot(state, startIso, key, slot) {
     ...state,
     weeks: {
       ...state.weeks,
-      [startIso]: { ...week, slots: { ...week.slots, [key]: { ...keepExtras(getSlot(week, key)), ...keepExtras(slot), cook: !!slot.cook, dishes } } },
+      [startIso]: { ...week, slots: { ...week.slots, [key]: { ...keepExtras(prev), ...keepExtras(slot), ...(prev.out && !slot.cook && !dishes.length ? { out: prev.out } : {}), cook: !!slot.cook, dishes } } },
     },
   };
 }
 
-// 칸의 인분·식단 형태 같은 덧붙인 값은 내용을 고쳐도 남긴다.
+// 칸의 인분·식단 형태 같은 덧붙인 값은 내용을 고쳐도 남긴다. (out: 외식처럼 요리하지 않는 끼니 표시는 요리하지 않는 동안만)
 function keepExtras(slot) {
   const out = {};
   if (slot && slot.servings) out.servings = slot.servings;

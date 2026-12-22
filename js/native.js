@@ -1,6 +1,6 @@
 // 안드로이드 앱(Capacitor) 연결. 웹(PWA)에서는 아무것도 하지 않는다(is=false).
 // 앱이 화면에 넣어 주는 연결 코드는 플러그인을 window.Capacitor.Plugins 아래에 둔다.
-// - Sikdan: 직접 만든 것(android-app/.../SikdanPlugin.java) — 공유 받기, 보내기, 복사, 파일 저장, 구글 드라이브 연결
+// - Sikdan: 직접 만든 것(android-app/.../SikdanPlugin.java) — 공유 받기, 보내기, 복사, 파일 저장, 고른 파일 다시 읽기, 구글 드라이브 연결
 // - LocalNotifications: 정한 시각에 휴대폰 알림
 
 function cap() {
@@ -35,7 +35,7 @@ function need(name) {
 export function has(feature) {
   const p = plug(feature === 'notify' ? 'LocalNotifications' : 'Sikdan');
   if (!p) return false;
-  const method = { notify: 'schedule', share: 'shareText', copy: 'copyText', save: 'saveFile', drive: 'googleToken', receive: 'takeShare' }[feature];
+  const method = { notify: 'schedule', share: 'shareText', copy: 'copyText', save: 'saveFile', drive: 'googleToken', receive: 'takeShare', pick: 'pickFile' }[feature];
   return typeof p[method] === 'function';
 }
 
@@ -159,6 +159,29 @@ export async function copyText(text) {
 export async function saveFile(name, text, mime = 'application/json') {
   const r = await need('Sikdan').saveFile({ name, text, mime });
   return Boolean(r && r.saved);
+}
+
+// 휴대폰 '파일' 화면에서 고른 파일 하나를 기억해 두고(key 마다 하나) 다음부터는 묻지 않고 다시 읽는다. 읽기만 한다.
+// 드라이브 앱이 깔려 있으면 드라이브 파일도 고를 수 있어서, 구글 클라우드 등록 없이 그 파일만 볼 수 있다.
+// → { name, modified, bytes } 또는 null(고르지 않음 / 고른 적 없음)
+export async function pickFile(key) {
+  return pickedResult(await need('Sikdan').pickFile({ key }));
+}
+
+export async function readPicked(key) {
+  return pickedResult(await need('Sikdan').readPicked({ key }));
+}
+
+export async function forgetPicked(key) {
+  await need('Sikdan').forgetPicked({ key });
+}
+
+function pickedResult(r) {
+  if (!r || !r.data) return null;
+  const bin = atob(r.data);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return { name: r.name || '', modified: Number(r.modified) || 0, bytes };
 }
 
 // 구글 드라이브 권한(drive.appdata). interactive=false 면 이미 허용한 경우에만 조용히 받는다.

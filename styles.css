@@ -171,6 +171,7 @@ legend { font-size: 13px; color: var(--muted); padding: 0; }
 .cell.cook span { background: var(--accent-soft); border-radius: 6px; padding: 2px 4px; font-weight: 600; word-break: keep-all; overflow-wrap: anywhere; }
 .cell em { font-style: normal; color: var(--accent); font-size: 18px; }
 .cell em.off { color: var(--line); }
+.cell em.out { color: var(--muted); font-size: 12px; word-break: keep-all; overflow-wrap: anywhere; }
 .cell.over { outline: 2px solid var(--accent); }
 .cell.dragging { opacity: .4; }
 .slotpick { border-collapse: collapse; margin-top: 6px; }
@@ -429,3 +430,8 @@ figure.cover { margin-inline: 0; }
 .ahead ul li, .planned ul li { margin: 4px 0; }
 .planned { margin-top: 10px; padding: 10px 12px; border-radius: 10px; background: var(--surface-2); }
 .planned p { margin: 0 0 4px; }
+
+/* 헬리오스와 다른 칸 */
+.helios-ask li { margin: 10px 0; }
+.helios-ask li small { display: block; margin: 2px 0 6px; color: var(--muted); }
+.slotpick td small { display: block; font-size: 11px; }
