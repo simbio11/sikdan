@@ -1,6 +1,6 @@
 // 안드로이드 앱(Capacitor) 연결. 웹(PWA)에서는 아무것도 하지 않는다(is=false).
 // 앱이 화면에 넣어 주는 연결 코드는 플러그인을 window.Capacitor.Plugins 아래에 둔다.
-// - Sikdan: 직접 만든 것(android-app/.../SikdanPlugin.java) — 공유 받기, 보내기, 복사, 파일 저장, 고른 파일 다시 읽기, 구글 드라이브 연결
+// - Sikdan: 직접 만든 것(android-app/.../SikdanPlugin.java) — 공유 받기, 복사, 파일 저장, 고른 파일 다시 읽기, 구글 드라이브 연결
 // - LocalNotifications: 정한 시각에 휴대폰 알림
 
 function cap() {
@@ -35,7 +35,7 @@ function need(name) {
 export function has(feature) {
   const p = plug(feature === 'notify' ? 'LocalNotifications' : 'Sikdan');
   if (!p) return false;
-  const method = { notify: 'schedule', share: 'shareText', copy: 'copyText', save: 'saveFile', drive: 'googleToken', receive: 'takeShare', pick: 'pickFile' }[feature];
+  const method = { notify: 'schedule', copy: 'copyText', save: 'saveFile', drive: 'googleToken', receive: 'takeShare', pick: 'pickFile' }[feature];
   return typeof p[method] === 'function';
 }
 
@@ -145,10 +145,6 @@ export async function keepAlive(on, text = '') {
   } catch {
     return false;
   }
-}
-
-export async function shareText(text, title = '식단') {
-  await need('Sikdan').shareText({ text, title });
 }
 
 export async function copyText(text) {

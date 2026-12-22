@@ -75,22 +75,23 @@ test('모든 화면이 오류 없이 그려지고 핵심 내용이 보임', asyn
   const views = {
     home: ['남은 음식', '미역국', '다음 끼니에 넣기', 'kcal', '오늘', '카레', '먼저 쓸 재료', '두부', '식단 계획', '계획 시작', '살 것 1개', '이번 주 만든 요리', '사야 할 것', '감자', '먹고 싶은 것', '김치찌개', '레시피 보관함', '만들어 본 레시피 1개'],
     fridge: ['사진으로', '한 줄로 넣기', '두부', '계란', '만두', '추정'],
-    plan: ['카레', M.weekLabel(start), '반찬 몰아 만들기', '하루판으로 보내기', '헬리오스에서 가져오기', '#/recipes', '날짜 정해 미리 적기', '다른 주에도 메뉴를 미리'],
+    plan: ['카레', M.weekLabel(start), '반찬 몰아 만들기', '헬리오스에서 가져오기', '#/recipes', '날짜 정해 미리 적기', '다른 주에도 메뉴를 미리'],
     memo: ['김치찌개', 'i.ytimg.com/vi/abc', '&lt;b&gt;마파두부'],
     shop: ['식단표로 다시 계산', '채소·과일', '감자', '2개', '3,000', '이번 주 장보기 돈', '예산 50,000원 중 1,500원', '48,500원 남았어요'],
     checkup: ['지난주 돌아보기', 'AI 식단 짜기', '식단표에 넣기', '시금치나물', '레시피·영상', '레시피를 못 찾은 메뉴', 'https://example.com/curry.jpg'],
     recipes: ['카레', '2번 만듦', '영상', 'rcp-q', 'https://example.com/curry.jpg'],
-    settings: ['기본 인원', '식단 계획 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', '기기 간 동기화', '구글 클라이언트 ID', '주간 장보기 예산', '웹·유튜브에서 찾아', '단계마다 몇 분', '요리하기 전에 알림', '1시간 반 전', '저녁 시각', '19:00', '알림 시험', '하루판 서버 주소', '헬리오스 캘린더에 적어 둔', 'v0.8'],
+    settings: ['기본 인원', '식단 계획 요일', 'Google Gemini', '모델', 'AI 연결 시험', '백업 파일 받기', '기기 간 동기화', '구글 클라이언트 ID', '주간 장보기 예산', '웹·유튜브에서 찾아', '단계마다 몇 분', '요리하기 전에 알림', '1시간 반 전', '저녁 시각', '19:00', '알림 시험', '헬리오스 캘린더에 적어 둔', 'v0.8.1'],
   };
   for (const [key, expects] of Object.entries(views)) {
     location.hash = `#/${key}`;
     listeners.hashchange();
     for (const text of expects) assert.ok(appEl.innerHTML.includes(text), `${key} 화면에 "${text}" 없음`);
+    assert.ok(!appEl.innerHTML.includes('하루판'), `${key} 화면에 예전 이름이 남음`);
     if (key === 'memo') assert.ok(!appEl.innerHTML.includes('<b>마파두부</b>'), '메모 글자가 그대로 HTML 로 들어감');
   }
 });
 
-test('레시피·요리 모드·몰아 만들기·하루판·사진 창이 오류 없이 열림', () => {
+test('레시피·요리 모드·몰아 만들기·헬리오스·사진 창이 오류 없이 열림', () => {
   const h = globalThis.__sikdan;
   assert.ok(h, '시험용 연결이 없음');
   const key = M.slotKey(M.dayKeyOf(today), 'dinner');
@@ -111,8 +112,6 @@ test('레시피·요리 모드·몰아 만들기·하루판·사진 창이 오�
   for (const text of ['카레', '2번 만듦', '식단에 넣기', '보관함에서 빼기', '영상 0:42부터', '카레가루']) {
     assert.ok(dialogEl.innerHTML.includes(text), `보관함 레시피 창에 "${text}" 없음`);
   }
-  h.openHelios(start);
-  assert.ok(dialogEl.innerHTML.includes('하루판') && dialogEl.innerHTML.includes('카레'));
   h.openHeliosIn();
   assert.ok(dialogEl.innerHTML.includes('snapshot.json.gz') && dialogEl.innerHTML.includes('헬리오스 파일 고르기'));
   h.openBatch(start);

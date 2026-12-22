@@ -1,5 +1,5 @@
 // 4단계 기능의 계산(순수 함수): 남은 음식, 주말 반찬 몰아 만들기, 장보기 가격·예산,
-// 요리 모드 타이머, 하루판(Helios) 식단 보내기. 화면은 app.js 가 그린다.
+// 요리 모드 타이머. 화면은 app.js 가 그린다.
 import * as M from './model.js';
 import * as K from './kitchen.js';
 
@@ -275,81 +275,4 @@ export function formatClock(sec) {
   const r = s % 60;
   const pad = (x) => String(x).padStart(2, '0');
   return h ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
-}
-
-// ---------- 하루판(Helios) 식단 보내기 ----------
-
-const MEAL_LABEL = Object.fromEntries(M.MEALS.map((m) => [m.key, m.label]));
-
-// 한 주의 요리 칸을 하루판 PUT /meals/slot 모양으로. today 이전 날짜는 뺀다(계획은 앞날만).
-export function heliosSlots(state, start, today) {
-  const week = M.getWeek(state, start);
-  const out = [];
-  for (const d of M.weekDates(start)) {
-    if (today && d.date < today) continue;
-    for (const m of M.MEALS) {
-      const slot = M.getSlot(week, M.slotKey(d.key, m.key));
-      if (!slot.cook || !slot.dishes.length) continue;
-      const text = slot.dishes.map((x) => x.name).join(', ').slice(0, 200);
-      out.push({ date: d.date, meal: m.key, text, plan: true });
-    }
-  }
-  return out;
-}
-
-// 하루판 AI 비서에게 붙여 넣을 글
-export function heliosMessage(slots) {
-  if (!slots.length) return '';
-  const lines = slots.map((s) => {
-    const day = M.DAYS.find((d) => d.key === M.dayKeyOf(s.date)).label;
-    return `- ${s.date}(${day}) ${MEAL_LABEL[s.meal]}: ${s.text}`;
-  });
-  return `아래 식단을 하루판 식단에 '계획'으로 넣어 줘. 먹은 기록이 아니라 계획이야.\n${lines.join('\n')}`;
-}
-
-export function heliosFile(slots, now = new Date()) {
-  return JSON.stringify({ app: 'sikdan', kind: 'helios-meal-plan', exportedAt: now.toISOString(), endpoint: 'PUT /meals/slot', slots }, null, 2);
-}
-
-export class HeliosError extends Error {
-  constructor(kind, message) {
-    super(message);
-    this.kind = kind;
-  }
-}
-
-export function heliosBase(url) {
-  const u = String(url || '').trim().replace(/\/+$/, '');
-  if (!/^https?:\/\/[^\s/]+/i.test(u)) return '';
-  return u;
-}
-
-// 하루판 서버로 바로 보낸다. 하루판이 이 사이트를 허용(CORS)해야 하고, https 주소여야 한다.
-export async function sendToHelios(settings, slots, fetchImpl = globalThis.fetch, pageProtocol = globalThis.location?.protocol) {
-  const base = heliosBase(settings.heliosUrl);
-  const token = String(settings.heliosToken || '').trim();
-  if (!base) throw new HeliosError('setup', '설정에 하루판 서버 주소를 넣어 주세요.');
-  if (!token) throw new HeliosError('setup', '설정에 하루판 토큰을 넣어 주세요.');
-  if (pageProtocol === 'https:' && base.startsWith('http:')) {
-    throw new HeliosError('mixed', '이 앱은 https 라서 http 주소의 하루판에는 바로 보낼 수 없어요. 복사나 파일로 보내 주세요.');
-  }
-  let sent = 0;
-  for (const body of slots) {
-    let res;
-    try {
-      res = await fetchImpl(`${base}/meals/slot`, {
-        method: 'PUT',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` },
-        body: JSON.stringify(body),
-      });
-    } catch {
-      throw new HeliosError('blocked', sent
-        ? `${sent}끼를 보내고 연결이 끊겼어요. 하루판 서버가 켜져 있는지 봐 주세요.`
-        : '하루판 서버에 닿지 못했어요. 서버가 꺼져 있거나, 하루판이 이 사이트에서 오는 요청을 아직 허용하지 않아요.');
-    }
-    if (res.status === 401 || res.status === 403) throw new HeliosError('auth', '하루판 토큰이 맞지 않아요.');
-    if (!res.ok) throw new HeliosError('http', `하루판이 ${body.date} ${MEAL_LABEL[body.meal]}을 받지 않았어요(${res.status}).`);
-    sent++;
-  }
-  return sent;
 }

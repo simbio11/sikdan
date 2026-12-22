@@ -120,35 +120,6 @@ test('요리 모드: 단계 글에서 타이머 시간 찾기', () => {
   assert.equal(E.formatClock(3725), '1:02:05');
 });
 
-test('하루판 보내기: 계획 모양, 붙여 넣을 글, 바로 보내기 오류', async () => {
-  let s = base();
-  s = put(s, 'mon-dinner', [{ name: '김치찌개' }, { name: '계란말이' }]);
-  s = put(s, 'wed-lunch', [{ name: '비빔국수' }]);
-  s = M.setSlot(s, WEEK, 'thu-dinner', { cook: true, dishes: [] }); // 빈 칸은 뺀다
-  const slots = E.heliosSlots(s, WEEK, '2026-12-15');
-  assert.deepEqual(slots, [{ date: '2026-12-16', meal: 'lunch', text: '비빔국수', plan: true }]);
-  const all = E.heliosSlots(s, WEEK);
-  assert.equal(all[0].text, '김치찌개, 계란말이');
-  const msg = E.heliosMessage(all);
-  assert.match(msg, /계획/);
-  assert.match(msg, /2026-12-14\(월\) 저녁: 김치찌개, 계란말이/);
-  assert.equal(JSON.parse(E.heliosFile(all)).slots.length, 2);
-
-  const calls = [];
-  const ok = async (url, init) => { calls.push({ url, init }); return { ok: true, status: 200 }; };
-  const settings = { heliosUrl: 'https://pc.tail.ts.net/', heliosToken: 'tok' };
-  assert.equal(await E.sendToHelios(settings, all, ok, 'https:'), 2);
-  assert.equal(calls[0].url, 'https://pc.tail.ts.net/meals/slot');
-  assert.equal(calls[0].init.method, 'PUT');
-  assert.equal(calls[0].init.headers.authorization, 'Bearer tok');
-  assert.deepEqual(JSON.parse(calls[0].init.body), all[0]);
-
-  await assert.rejects(E.sendToHelios({ heliosUrl: '', heliosToken: 't' }, all, ok), (e) => e.kind === 'setup');
-  await assert.rejects(E.sendToHelios({ heliosUrl: 'http://100.1.2.3:8000', heliosToken: 't' }, all, ok, 'https:'), (e) => e.kind === 'mixed');
-  await assert.rejects(E.sendToHelios(settings, all, async () => { throw new TypeError('Failed to fetch'); }, 'https:'), (e) => e.kind === 'blocked');
-  await assert.rejects(E.sendToHelios(settings, all, async () => ({ ok: false, status: 401 }), 'https:'), (e) => e.kind === 'auth');
-});
-
 test('알림 고르기(서비스 워커와 같이 쓰는 스크립트)', () => {
   const ctx = { globalThis: {} };
   ctx.self = ctx;

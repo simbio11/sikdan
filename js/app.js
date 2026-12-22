@@ -80,8 +80,6 @@ async function copyText(text) {
   return navigator.clipboard.writeText(text);
 }
 
-const canShare = () => Boolean(navigator.share) || NATIVE.has('share');
-const shareText = (text) => (NATIVE.has('share') ? NATIVE.shareText(text) : navigator.share({ text })).catch(() => {});
 
 const ICONS = {
   home: '<path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>',
@@ -100,7 +98,6 @@ const ICONS = {
   camera: '<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/>',
   bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
   inbox: '<path d="M12 3v10M8 9.5l4 4 4-4"/><path d="M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/>',
-  send: '<path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/>',
   cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 17.8 8.6 4.5 4.5 0 0 1 17.5 18z"/><path d="M9.5 13.5l2.5-2.5 2.5 2.5M12 11v5"/>',
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
 };
@@ -654,7 +651,6 @@ function renderPlan(s) {
       <button type="button" class="btn ghost" id="ahead-open">${icon('plus')}날짜 정해 미리 적기</button>
       <button type="button" class="btn ghost" id="batch-open">${icon('timer')}반찬 몰아 만들기</button>
       <button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button>
-      <button type="button" class="btn ghost" id="helios-open">${icon('send')}하루판으로 보내기</button>
       <a class="btn ghost" href="#/recipes">${icon('memo')}레시피 보관함</a>
     </div>
     ${aheadHtml(s, start)}`;
@@ -716,7 +712,6 @@ bind.plan = (s) => {
   document.querySelectorAll('[data-goweek]').forEach((b) => {
     b.onclick = () => { ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), b.dataset.goweek) / 7); render(); };
   });
-  $('#helios-open').onclick = () => openHelios(start);
   $('#helios-in').onclick = () => openHeliosIn();
   document.querySelectorAll('[data-hask]').forEach((b) => {
     b.onclick = () => {
@@ -785,56 +780,6 @@ function openBatch(start) {
     });
   };
   draw();
-}
-
-// 하루판(Helios) 식단으로 보내기
-function openHelios(start) {
-  const s = store.get();
-  const slots = E.heliosSlots(s, start, today());
-  const msg = E.heliosMessage(slots);
-  const direct = !!E.heliosBase(s.settings.heliosUrl);
-  if (!slots.length) {
-    return openDialog(`<h2>하루판으로 보내기</h2><p>이 주에 보낼 앞으로의 식단이 없어요. 식단표에 메뉴를 넣어 주세요.</p>
-      <div class="row end"><button value="cancel" class="btn">닫기</button></div>`);
-  }
-  openDialog(`
-    <h2>하루판으로 보내기 <small>${M.weekLabel(start)}</small></h2>
-    <p class="small">오늘부터 이 주 끝까지 ${slots.length}끼를 하루판 식단에 '계획'으로 넣어요. 아래 글을 복사해 하루판 AI 비서에게 붙여 넣으면 돼요.</p>
-    <textarea rows="${Math.min(10, slots.length + 2)}" readonly id="helios-text">${esc(msg)}</textarea>
-    <div class="row wrap">
-      <button type="button" class="btn ghost" data-act="copy">복사</button>
-      ${canShare() ? '<button type="button" class="btn ghost" data-act="share">공유</button>' : ''}
-      <button type="button" class="btn ghost" data-act="file">파일 받기</button>
-      ${direct ? `<button type="button" class="btn" data-act="send">${icon('send')}바로 보내기</button>` : ''}
-    </div>
-    <p class="muted small">${direct ? '바로 보내기는 하루판 서버가 이 사이트의 요청을 허용하고 https 주소일 때만 돼요.' : '설정에 하루판 서버 주소와 토큰을 넣으면 바로 보내기도 쓸 수 있어요(하루판 쪽 준비가 필요해요).'}</p>
-    <div class="row end"><button value="cancel" class="btn ghost">닫기</button></div>`, (form, close) => {
-    form.querySelector('[data-act="copy"]').onclick = async () => {
-      try {
-        await copyText(msg);
-        toast('복사했어요. 하루판 AI 비서에게 붙여 넣어 주세요.', 3000);
-      } catch {
-        form.querySelector('#helios-text').select();
-        toast('복사하지 못했어요. 글을 길게 눌러 복사해 주세요.');
-      }
-    };
-    form.querySelector('[data-act="share"]')?.addEventListener('click', () => shareText(msg));
-    form.querySelector('[data-act="file"]').onclick = () => saveText(`sikdan-helios-${start}.json`, E.heliosFile(slots));
-    form.querySelector('[data-act="send"]')?.addEventListener('click', async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      btn.textContent = '보내는 중…';
-      try {
-        const n = await E.sendToHelios(store.get().settings, slots);
-        close();
-        toast(`하루판에 ${n}끼를 계획으로 넣었어요.`, 3000);
-      } catch (err) {
-        toast(err.message || '보내지 못했어요.', 5000);
-        btn.disabled = false;
-        btn.innerHTML = `${icon('send')}바로 보내기`;
-      }
-    });
-  });
 }
 
 // ---------- 헬리오스에서 식단 계획 가져오기 ----------
@@ -966,7 +911,7 @@ function openHeliosIn(result = null) {
     ${meta.error && !result ? `<p class="notice warn">${esc(meta.error)}</p>` : ''}
     ${linked
       ? '<p class="muted small">앱을 열 때마다 새 내용이 있는지 보고 알아서 맞춰요. 식단표에서 고친 칸은 덮어쓰지 않고 물어봐요.</p>'
-      : `<ol class="small"><li>아래 버튼을 누르고 <b>구글 드라이브</b>를 골라요.</li><li><b>내 드라이브 → Helios → _sync → pc</b> 로 들어가요.</li><li><b>snapshot.json.gz</b> 를 눌러요.</li></ol>
+      : result ? '' : `<ol class="small"><li>아래 버튼을 누르고 <b>구글 드라이브</b>를 골라요.</li><li><b>내 드라이브 → Helios → _sync → pc</b> 로 들어가요.</li><li><b>snapshot.json.gz</b> 를 눌러요.</li></ol>
         <p class="muted small">${native ? '한 번만 고르면 다음부터는 앱을 열 때 알아서 맞춰요. 이 앱은 고른 파일 하나만 볼 수 있어요.' : '웹에서는 가져올 때마다 파일을 골라요. 안드로이드 앱에서는 한 번만 고르면 돼요.'}</p>`}
     ${oldApp ? '<p class="notice warn">파일을 기억해 두려면 앱을 새 버전으로 업데이트해 주세요.</p>' : ''}
     <div class="row wrap">
@@ -2180,12 +2125,6 @@ function renderSettings(s) {
       ${heliosMeta().error ? `<p class="notice warn">${esc(heliosMeta().error)}</p>` : ''}
       <div class="row"><button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button></div>
 
-      <h2>하루판 연결</h2>
-      <p class="muted small">식단표의 '하루판으로 보내기'는 복사·파일로 언제든 쓸 수 있어요. 아래를 채우면 바로 보내기도 돼요. 하루판 서버가 https 주소이고 이 사이트의 요청을 허용해야 해요.</p>
-      <label>하루판 서버 주소<input name="heliosUrl" autocomplete="off" spellcheck="false" placeholder="https://…" value="${esc(st.heliosUrl || '')}"></label>
-      <label>하루판 토큰<input name="heliosToken" type="password" autocomplete="off" value="${esc(st.heliosToken || '')}"></label>
-      <p class="muted small">주소와 토큰은 이 기기에만 저장되고 백업·드라이브에는 빠져요.</p>
-
       <h2>기기 간 동기화</h2>
       ${NATIVE.has('drive')
         ? '<p class="muted small">구글 드라이브의 이 앱 전용 숨은 폴더에 기록을 파일 하나로 저장해서, 폰과 컴퓨터에서 같은 냉장고·식단을 봐요. 앱에서는 휴대폰에 로그인된 구글 계정으로 연결해요. 처음 한 번 구글 클라우드에 이 앱을 등록해야 해요. <a href="https://github.com/simbio11/sikdan/blob/main/docs/ANDROID.md#구글-드라이브-동기화" target="_blank" rel="noopener">등록하는 방법</a></p>'
@@ -2211,7 +2150,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.8 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.8.1 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -2252,8 +2191,6 @@ bind.settings = () => {
         })),
         notify: f.get('notify') === 'on',
         notifyTime: /^\d{2}:\d{2}$/.test(String(f.get('notifyTime') || '')) ? String(f.get('notifyTime')) : s.settings.notifyTime || '09:00',
-        heliosUrl: String(f.get('heliosUrl') || '').trim(),
-        heliosToken: String(f.get('heliosToken') || '').trim(),
       },
     }));
     toast('저장했어요.');
@@ -2645,6 +2582,6 @@ async function start() {
 }
 
 // 화면 시험(test/ui-smoke)에서 창을 바로 열어 보려고 둔다.
-globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHelios, openHeliosIn, openPhotoAdd, openSavedRecipe, planner };
+globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHeliosIn, openPhotoAdd, openSavedRecipe, planner };
 
 start();

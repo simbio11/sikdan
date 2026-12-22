@@ -60,8 +60,6 @@ export function defaultSettings() {
     cookLead: 60, // 끼니 몇 분 전에 알릴지
     mealTimes: { breakfast: '08:00', lunch: '12:30', dinner: '19:00' }, // 끼니 시각
     videoSteps: true, // 레시피 영상에서 단계별 구간 찾기(Gemini)
-    heliosUrl: '', // 하루판 서버 주소(기기마다)
-    heliosToken: '', // 하루판 토큰(기기마다)
   };
 }
 
@@ -93,9 +91,16 @@ export function normalizeState(raw) {
     leftovers: Array.isArray(raw.leftovers) ? raw.leftovers.filter(isObj) : [],
     purchases: Array.isArray(raw.purchases) ? raw.purchases.filter(isObj) : [],
     ...(isObj(raw.helios) ? { helios: raw.helios } : {}), // 헬리오스에서 가져온 식단 기록(helios.js)
-    settings: { ...base.settings, ...(isObj(raw.settings) ? raw.settings : {}) },
+    settings: { ...base.settings, ...currentSettings(raw.settings) },
     ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
   };
+}
+
+// 없앤 설정(헬리오스로 바로 보내기의 주소·토큰)은 예전 기록에 있어도 버린다. 남겨 두면 토큰이 백업·드라이브로 나간다.
+function currentSettings(raw) {
+  if (!isObj(raw)) return {};
+  const { heliosUrl, heliosToken, ...rest } = raw;
+  return rest;
 }
 
 function isObj(v) {

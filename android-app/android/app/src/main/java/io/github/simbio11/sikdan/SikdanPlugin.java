@@ -36,7 +36,6 @@ import java.util.Collections;
 /**
  * 웹 화면(js/native.js)이 부르는 식단 전용 기능.
  * - takeShare / "share" 이벤트: 다른 앱의 '공유'로 받은 글·링크 (유튜브 링크 등) → 메모함
- * - shareText: 다른 앱으로 보내기 (카카오톡 등)
  * - copyText: 클립보드에 복사 (앱 화면에서는 웹 복사가 막힐 때가 있다)
  * - saveFile: 파일로 저장 (백업 등. 어디에 둘지 휴대폰 '파일' 화면에서 고른다)
  * - pickFile / readPicked / forgetPicked: 휴대폰 '파일' 화면에서 고른 파일 하나를 기억해 두고 다시 읽는다(읽기만).
@@ -116,20 +115,7 @@ public class SikdanPlugin extends Plugin {
         }
     }
 
-    // ---------- 다른 앱으로 보내기 ----------
-
-    @PluginMethod
-    public void shareText(PluginCall call) {
-        String text = call.getString("text", "");
-        String title = call.getString("title", "식단");
-        Intent send = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-        try {
-            getActivity().startActivity(Intent.createChooser(send, title));
-            call.resolve();
-        } catch (ActivityNotFoundException e) {
-            call.reject("보낼 앱이 없어요");
-        }
-    }
+    // ---------- 복사 ----------
 
     @PluginMethod
     public void copyText(PluginCall call) {

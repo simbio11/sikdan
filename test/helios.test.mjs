@@ -7,6 +7,7 @@ import * as M from '../js/model.js';
 import * as K from '../js/kitchen.js';
 import * as H from '../js/helios.js';
 import { toRemote, fromRemote } from '../js/sync.js';
+import { exportBackup } from '../js/store.js';
 
 const TODAY = '2027-03-03'; // 수요일
 const WEEK = '2027-03-01';
@@ -217,4 +218,12 @@ test('웹앱 저장 목록과 안드로이드 플러그인에 들어 있음', ()
   assert.ok(read('sw.js').includes("'./js/helios.js'"));
   const java = read('android-app/android/app/src/main/java/io/github/simbio11/sikdan/SikdanPlugin.java');
   for (const m of ['pickFile', 'readPicked', 'forgetPicked']) assert.match(java, new RegExp(`@PluginMethod\\s+public void ${m}\\(PluginCall call\\)`));
+});
+
+test('없앤 보내기 설정(주소·토큰)은 예전 기록에서 버려 백업·드라이브로 나가지 않음', () => {
+  const s = M.normalizeState({ settings: { people: 3, heliosUrl: 'https://pc.example', heliosToken: 'secret' } });
+  assert.equal(s.settings.people, 3);
+  assert.ok(!('heliosUrl' in s.settings) && !('heliosToken' in s.settings));
+  assert.ok(!toRemote(s).includes('secret'));
+  assert.ok(!exportBackup(s).includes('secret'));
 });

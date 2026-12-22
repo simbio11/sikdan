@@ -79,7 +79,6 @@ globalThis.Capacitor = {
     Sikdan: {
       takeShare: async () => ({ share: { title: '백종원 김치찌개', text: 'https://youtu.be/kimchi1' } }),
       addListener: async () => {},
-      shareText: async () => {},
       copyText: async () => {},
       saveFile: async () => ({ saved: true }),
       googleToken: async () => ({ token: 'tok' }),

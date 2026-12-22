@@ -1,4 +1,4 @@
-// 헬리오스(하루판) 캘린더에 적어 둔 식단 계획을 식단표로 가져온다. (순수 함수. 파일을 고르는 일은 app.js·native.js)
+// 헬리오스 캘린더에 적어 둔 식단 계획을 식단표로 가져온다. (순수 함수. 파일을 고르는 일은 app.js·native.js)
 //
 // 읽는 것: 헬리오스가 구글 드라이브(Helios/_sync/pc)에 올려 두는 화면용 사본 snapshot.json.gz. 읽기만 하고 고치지 않는다.
 // - items["agenda?date=날짜"].life.meals[]: 아침·점심·저녁, plan=true 가 계획(false 는 먹은 기록)
@@ -218,7 +218,7 @@ export function mergePlans(state, plans, today) {
       continue;
     }
     if (menu.kind === 'dish' && menu.names.every((n) => hasDish(slot, n))) {
-      // 식단표에 이미 같은 메뉴가 있다(직접 적었거나 식단표에서 헬리오스로 보낸 것)
+      // 식단표에 이미 같은 메뉴가 있다(직접 적은 것)
       save(id, { ...base, ids: rec?.ids || [] });
       continue;
     }

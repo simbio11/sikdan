@@ -64,7 +64,6 @@ test('앱 연결: 앱 안에서는 플러그인을 부름', async () => {
       Sikdan: {
         googleToken: async (o) => { calls.push(['token', o]); return { token: 'tok' }; },
         saveFile: async (o) => { calls.push(['save', o.name]); return { saved: true }; },
-        shareText: async () => {},
         copyText: async () => {},
         takeShare: async () => ({ share: { title: '김치찌개 황금레시피', text: 'https://youtu.be/xyz' } }),
         addListener: async () => {},
@@ -105,7 +104,7 @@ test('안드로이드 앱 껍데기: 앱 ID·공유 받기·웹 파일 복사 �
   const gradle = fs.readFileSync(new URL('../android-app/android/app/build.gradle', import.meta.url), 'utf8');
   assert.match(gradle, /applicationId "io\.github\.simbio11\.sikdan"/);
   const java = fs.readFileSync(new URL('../android-app/android/app/src/main/java/io/github/simbio11/sikdan/SikdanPlugin.java', import.meta.url), 'utf8');
-  for (const m of ['takeShare', 'shareText', 'copyText', 'saveFile', 'googleToken']) {
+  for (const m of ['takeShare', 'copyText', 'saveFile', 'googleToken']) {
     assert.match(java, new RegExp(`public void ${m}\\(PluginCall call\\)`), `${m} 가 앱에 없음`);
   }
   // 앱에 넣는 웹 파일이 다 있는지 (index.html 이 부르는 파일 포함)
