@@ -96,6 +96,18 @@ export function normalizeState(raw) {
   };
 }
 
+// 저장된 것·백업·드라이브 파일이 식단 기록인지. 아니면 빈 기록으로 바꿔 읽지 말고 읽기 실패로 다룬다.
+export function looksLikeRecord(v) {
+  return isObj(v) && ['ingredients', 'memos', 'weeks', 'settings'].some((k) => k in v);
+}
+
+// 기록에 무엇이 얼마나 들어 있는지 한 줄로(어느 기록을 남길지 고를 때 보여 준다)
+export function recordSummary(state) {
+  const dishes = Object.values(state.weeks).flatMap((w) => Object.values(w?.slots || {})).reduce((n, s) => n + (s?.dishes?.length || 0), 0);
+  const parts = [['재료', state.ingredients.length], ['메모', state.memos.length], ['식단표 메뉴', dishes], ['레시피', Object.keys(state.recipes).length]];
+  return parts.filter(([, n]) => n).map(([name, n]) => `${name} ${n}개`).join(', ') || '비어 있음';
+}
+
 // 없앤 설정(헬리오스로 바로 보내기의 주소·토큰)은 예전 기록에 있어도 버린다. 남겨 두면 토큰이 백업·드라이브로 나간다.
 function currentSettings(raw) {
   if (!isObj(raw)) return {};

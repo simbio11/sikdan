@@ -2069,6 +2069,22 @@ function paintBanner() {
     : '';
 }
 
+// 고친 것이 기기에 저장되지 않았을 때 화면 맨 위에 계속 보이는 띠. 저장되면 사라진다.
+function paintSaveError(e) {
+  const el = $('#save-banner');
+  if (!el) return;
+  el.hidden = !e;
+  if (!e) {
+    el.innerHTML = '';
+    return;
+  }
+  const full = e.name === 'QuotaExceededError';
+  el.innerHTML = `<p><b>고친 내용을 저장하지 못했어요.</b> ${full ? '기기 저장 공간이 모자라요. 공간을 비우고 다시 저장해 주세요.' : '다시 저장해 보고, 계속 안 되면 백업 파일을 받아 두세요.'} 저장되기 전에 앱을 닫으면 방금 고친 것은 사라져요.</p>
+    <div class="row end"><button type="button" class="btn ghost small" id="save-backup">백업 파일 받기</button><button type="button" class="btn small" id="save-retry">다시 저장</button></div>`;
+  $('#save-backup').onclick = () => saveText(`sikdan-backup-${today()}.json`, exportBackup(store.get()));
+  $('#save-retry').onclick = async () => { if (await store.retrySave()) toast('저장했어요.'); };
+}
+
 // ---------- 설정 ----------
 
 const STYLE_LABELS = { simple: '메인 하나 + 반찬 하나', school: '밥·국·반찬 (급식형)', bowl: '한 그릇 요리' };
@@ -2150,7 +2166,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.8.1 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.8.2 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -2255,7 +2271,7 @@ bind.settings = () => {
     if (!file) return;
     try {
       const next = importBackup(await file.text(), store.get());
-      if (!confirm('지금 기록을 백업 파일 내용으로 바꿀까요?')) return;
+      if (!confirm(`지금 기록을 백업 파일 내용으로 바꿀까요?\n\n백업 파일: ${M.recordSummary(next)}\n지금 기록: ${M.recordSummary(store.get())}`)) return;
       store.replace(next);
       toast('백업을 불러왔어요.');
     } catch (err) {
@@ -2271,7 +2287,8 @@ bind.settings = () => {
 
 // ---------- 드라이브 동기화 ----------
 
-const sync = { token: null, expiresAt: 0, busy: false, timer: null, error: '' };
+// last: 지금 화면의 기록이 드라이브와 마지막으로 맞았던 updatedAt
+const sync = { token: null, expiresAt: 0, busy: false, timer: null, error: '', last: null };
 const SYNC_META = 'sikdan:sync';
 const BEFORE_SYNC = 'sikdan:before-sync';
 
@@ -2289,6 +2306,12 @@ function setSyncMeta(m) {
   } catch {
     // 저장 못 해도 다음에 다시 맞추면 된다
   }
+}
+
+// 맞춘 시각은 그 기록이 이 기기에 저장된 뒤에만 적어 둔다. 저장이 안 됐는데 적으면,
+// 다음에 열었을 때 예전 기록을 '이 기기에서 고친 것'으로 보고 드라이브의 새 기록 위에 올린다.
+function keepSynced() {
+  if (sync.last && !store.saveError() && syncMeta().lastSynced !== sync.last) setSyncMeta({ lastSynced: sync.last });
 }
 
 const tokenValid = () => !!sync.token && Date.now() < sync.expiresAt - 60000;
@@ -2373,7 +2396,7 @@ async function syncNow({ interactive = false, choice = null } = {}) {
   paintSync();
   try {
     await store.flush();
-    const r = await S.syncOnce({ state: store.get(), token: sync.token, lastSynced: syncMeta().lastSynced || null, choice });
+    const r = await S.syncOnce({ state: store.get(), token: sync.token, lastSynced: sync.last, choice });
     if (r.action === 'ask') {
       sync.busy = false;
       paintSync();
@@ -2383,11 +2406,15 @@ async function syncNow({ interactive = false, choice = null } = {}) {
     const at = new Date().toISOString();
     if (r.action === 'pull') {
       keepBeforeSync(store.get());
-      setSyncMeta({ lastSynced: r.lastSynced, fileId: r.fileId, at });
+      await store.flush();
+      sync.last = r.lastSynced;
+      setSyncMeta({ fileId: r.fileId, at });
       await store.replace(r.state, { keepStamp: true });
       toast(r.conflict ? '두 기기에서 고쳐서, 나중에 고친 드라이브 기록을 받았어요.' : '드라이브에서 새 기록을 받았어요.', 3500);
     } else {
-      setSyncMeta({ lastSynced: r.lastSynced, fileId: r.fileId, at });
+      sync.last = r.lastSynced;
+      setSyncMeta({ fileId: r.fileId, at });
+      keepSynced();
       if (r.action === 'push' && r.conflict) toast('두 기기에서 고쳐서, 나중에 고친 이 기기 기록을 올렸어요.', 3500);
       else if (interactive) toast(r.action === 'push' ? '드라이브에 올렸어요.' : '드라이브와 같아요.');
     }
@@ -2405,6 +2432,7 @@ function askFirstSync(r) {
   openDialog(`
     <h2>어느 기록을 남길까요?</h2>
     <p>드라이브에 이미 식단 기록이 있고${r.remoteUpdatedAt ? `(${fmtTime(r.remoteUpdatedAt)}에 고침)` : ''}, 이 기기에도 기록이 있어요(${fmtTime(store.get().updatedAt)}에 고침).</p>
+    <ul class="plain small"><li><b>드라이브:</b> ${M.recordSummary(r.remoteState)}</li><li><b>이 기기:</b> ${M.recordSummary(store.get())}</li></ul>
     <p class="muted small">하나를 고르면 다른 쪽은 그 내용으로 바뀌어요. 드라이브 기록을 받으면 지금 이 기기 기록은 설정에서 파일로 한 번 받을 수 있게 남겨 둬요.</p>
     <div class="row end wrap">
       <button value="cancel" class="btn ghost">닫기</button>
@@ -2418,9 +2446,13 @@ function askFirstSync(r) {
 
 // 연결돼 있으면 고친 뒤 몇 초 있다가 올리고, 앱으로 돌아오면 새 기록이 있는지 본다.
 function watchSync() {
+  // 기기에 기록이 없는데 맞춘 적이 있다고 남아 있으면 기록이 사라진 것이다. 처음 맞추는 기기로 본다(드라이브 것을 받거나 물어봄).
+  if (store.isFresh()) setSyncMeta({ lastSynced: null });
+  sync.last = syncMeta().lastSynced || null;
+  store.onSave(keepSynced);
   store.subscribe((st) => {
     if (!st.settings.driveAuto || !canAutoSync()) return;
-    if (st.updatedAt && st.updatedAt === syncMeta().lastSynced) return;
+    if (st.updatedAt && st.updatedAt === sync.last) return;
     clearTimeout(sync.timer);
     sync.timer = setTimeout(() => syncNow(), 4000);
   });
@@ -2549,10 +2581,69 @@ async function startNative() {
   });
 }
 
-async function start() {
+// 기록을 읽지 못했을 때. 다른 화면은 열지 않는다(고치면 빈 기록이 원래 기록 위에 저장된다).
+// 잠깐의 문제가 많아서 먼저 다시 시도하게 하고, 그래도 안 되면 백업이나 빈 기록으로 시작할 길을 보여 준다.
+let loadFails = 0;
+function renderLoadFail(e) {
+  loadFails++;
+  app.innerHTML = `<main class="view load-fail"><section class="card">
+    <h2>기록을 불러오지 못했어요</h2>
+    <p><b>저장해 둔 기록은 지우거나 바꾸지 않았어요.</b> 빈 화면에서 고치면 원래 기록이 지워질 수 있어서 여기서 멈췄어요.</p>
+    <p>다시 시도해 보세요. 계속 안 되면 앱을 완전히 닫았다가 다시 열어 주세요. 기기 저장 공간이 거의 찼을 때도 이럴 수 있어요.</p>
+    <div class="row end"><button type="button" class="btn" id="load-retry">다시 시도</button></div>
+    ${loadFails > 1 ? `<h3>그래도 안 되면</h3>
+    <p class="muted small">아래 둘은 읽지 못한 기록을 새 기록으로 바꿔요. 앱을 다시 열어 봐도 안 될 때만 쓰세요. AI 키는 다시 넣어야 해요.</p>
+    <div class="row wrap"><label class="btn ghost small file">백업 불러오기<input type="file" id="load-restore" accept="application/json,.json" hidden></label>
+      <button type="button" class="btn danger small" id="load-blank">빈 기록으로 시작</button></div>` : ''}
+    <p class="muted small">오류: ${esc(e?.message || e?.name || '알 수 없음')}</p>
+  </section></main>`;
+  $('#load-retry').onclick = () => {
+    app.innerHTML = '<p class="loading">불러오는 중…</p>';
+    openRecord();
+  };
+  if (loadFails < 2) return;
+  $('#load-restore').onchange = async (ev) => {
+    const file = ev.target.files[0];
+    if (!file) return;
+    try {
+      const next = importBackup(await file.text(), null);
+      if (!confirm(`읽지 못한 기록 대신 이 백업으로 시작할까요? 읽지 못한 기록은 되돌릴 수 없어요.\n\n백업 파일: ${M.recordSummary(next)}`)) return;
+      store.startWith(next);
+      run();
+    } catch (err) {
+      toast(err.message || '불러오지 못했어요.');
+    }
+  };
+  $('#load-blank').onclick = () => {
+    if (!confirm('빈 기록으로 시작할까요? 읽지 못한 기록은 되돌릴 수 없어요.')) return;
+    store.startWith();
+    run();
+  };
+}
+
+async function openRecord() {
+  try {
+    await store.init();
+  } catch (e) {
+    console.warn(e);
+    renderLoadFail(e);
+    return;
+  }
+  run();
+}
+
+function start() {
   readShare();
-  await store.init();
+  openRecord();
+}
+
+// 기록을 읽은 뒤에만: 화면, 동기화, 식단 짜기, 알림
+function run() {
   store.subscribe(render);
+  store.onSave((e) => {
+    paintSaveError(e);
+    if (e) toast('저장하지 못했어요. 화면 위 안내를 봐 주세요.', 3500);
+  });
   watchSync();
   window.addEventListener('hashchange', () => {
     // 다른 화면으로 가면 열려 있던 창은 닫는다.
