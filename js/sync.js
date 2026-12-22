@@ -1,6 +1,6 @@
 // 구글 드라이브 동기화: 앱 전용 숨은 폴더(appDataFolder)에 JSON 파일 하나로 저장·불러오기.
 // 어느 쪽을 남길지는 기록의 updatedAt 으로 가린다(두 기기에서 같이 고쳤으면 나중 것이 이김).
-import { normalizeState } from './model.js';
+import { looksLikeRecord, normalizeState } from './model.js';
 
 export const DRIVE_FILE = 'sikdan-data.json';
 export const SCOPE = 'https://www.googleapis.com/auth/drive.appdata';
@@ -35,7 +35,7 @@ export function fromRemote(text, local) {
   } catch {
     throw new SyncError('드라이브 파일을 읽지 못했어요.', 'bad-file');
   }
-  if (!parsed || parsed.app !== 'sikdan' || !parsed.state) throw new SyncError('드라이브 파일이 식단 앱 기록이 아니에요.', 'bad-file');
+  if (!parsed || parsed.app !== 'sikdan' || !looksLikeRecord(parsed.state)) throw new SyncError('드라이브 파일이 식단 앱 기록이 아니에요.', 'bad-file');
   const next = normalizeState(parsed.state);
   for (const k of DEVICE_KEYS) {
     if (local?.settings && k in local.settings) next.settings[k] = local.settings[k];
@@ -48,9 +48,12 @@ export function fromRemote(text, local) {
 // 결과 action: push(올림) | pull(받음) | none | ask(이 기기에서 처음이라 사용자에게 물음)
 export function decide({ local, remote, hasRemote, lastSynced }) {
   if (!hasRemote) return { action: local ? 'push' : 'none', conflict: false };
-  const localChanged = !!local && local !== lastSynced;
+  // 이 기기에 고친 기록이 없으면(새 기기이거나 기기 기록이 사라짐) 올릴 것이 없다. 전에 맞춘 적이 있어도 받는다.
+  if (!local) return { action: remote ? 'pull' : 'none', conflict: false };
+  if (local === remote) return { action: 'none', conflict: false };
+  const localChanged = local !== lastSynced;
   const remoteChanged = !!remote && remote !== lastSynced;
-  if (!lastSynced && local && remote && local !== remote) return { action: 'ask', conflict: true };
+  if (!lastSynced && remote) return { action: 'ask', conflict: true };
   if (!localChanged && !remoteChanged) return { action: 'none', conflict: false };
   if (localChanged && !remoteChanged) return { action: 'push', conflict: false };
   if (!localChanged && remoteChanged) return { action: 'pull', conflict: false };
@@ -119,7 +122,7 @@ export async function syncOnce({ state, token, lastSynced = null, choice = null,
     lastSynced,
   });
   if (action === 'ask') {
-    if (!choice) return { action: 'ask', conflict: true, fileId: file.id, remoteUpdatedAt: remoteState.updatedAt || null };
+    if (!choice) return { action: 'ask', conflict: true, fileId: file.id, remoteUpdatedAt: remoteState.updatedAt || null, remoteState };
     action = choice;
   }
   if (action === 'push') {

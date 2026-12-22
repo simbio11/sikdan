@@ -28,6 +28,7 @@ test('toRemote·fromRemote: 기기 설정은 올리지 않고, 받을 때 이 �
   assert.equal(back.updatedAt, '2026-12-11T08:00:00.000Z');
   assert.throws(() => S.fromRemote('not json', local), /읽지 못했어요/);
   assert.throws(() => S.fromRemote('{"app":"other"}', local), /식단 앱 기록이 아니에요/);
+  assert.throws(() => S.fromRemote('{"app":"sikdan","state":{}}', local), /식단 앱 기록이 아니에요/);
 });
 
 test('decide: 올릴지 받을지', () => {
@@ -38,6 +39,11 @@ test('decide: 올릴지 받을지', () => {
   assert.deepEqual(S.decide({ local: null, remote: null, hasRemote: false, lastSynced: null }), { action: 'none', conflict: false });
   // 새 기기(아무것도 안 고침)는 받음
   assert.deepEqual(S.decide({ local: null, remote: t1, hasRemote: true, lastSynced: null }), { action: 'pull', conflict: false });
+  // 기기 기록이 사라졌으면 전에 맞춘 적이 있어도 받음
+  assert.deepEqual(S.decide({ local: null, remote: t1, hasRemote: true, lastSynced: t1 }), { action: 'pull', conflict: false });
+  // 양쪽이 같으면 어디까지 맞췄는지 몰라도 그대로
+  assert.deepEqual(S.decide({ local: t1, remote: t1, hasRemote: true, lastSynced: null }), { action: 'none', conflict: false });
+  assert.deepEqual(S.decide({ local: t2, remote: t2, hasRemote: true, lastSynced: t1 }), { action: 'none', conflict: false });
   // 새 기기인데 양쪽에 다른 기록이 있으면 물어봄
   assert.equal(S.decide({ local: t2, remote: t1, hasRemote: true, lastSynced: null }).action, 'ask');
   assert.deepEqual(S.decide({ local: t1, remote: t1, hasRemote: true, lastSynced: t1 }), { action: 'none', conflict: false });
