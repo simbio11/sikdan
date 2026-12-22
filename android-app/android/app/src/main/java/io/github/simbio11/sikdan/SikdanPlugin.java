@@ -6,7 +6,12 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.database.Cursor;
 import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.IntentSenderRequest;
@@ -22,6 +27,8 @@ import com.google.android.gms.auth.api.identity.AuthorizationResult;
 import com.google.android.gms.auth.api.identity.Identity;
 import com.google.android.gms.common.api.ApiException;
 import com.google.android.gms.common.api.Scope;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
@@ -32,6 +39,8 @@ import java.util.Collections;
  * - shareText: 다른 앱으로 보내기 (카카오톡 등)
  * - copyText: 클립보드에 복사 (앱 화면에서는 웹 복사가 막힐 때가 있다)
  * - saveFile: 파일로 저장 (백업 등. 어디에 둘지 휴대폰 '파일' 화면에서 고른다)
+ * - pickFile / readPicked / forgetPicked: 휴대폰 '파일' 화면에서 고른 파일 하나를 기억해 두고 다시 읽는다(읽기만).
+ *   구글 드라이브에 있는 헬리오스 사본을 읽을 때 쓴다. 고른 그 파일만 볼 수 있다.
  * - keepAlive: 식단 계획을 AI 가 짜는 동안 앞쪽 서비스(PlanService)로 앱이 멈추지 않게 한다
  * - googleToken: 구글 드라이브 연결. 앱 화면(WebView) 안에서는 구글 로그인 창이 막혀서,
  *   휴대폰에 로그인된 구글 계정으로 드라이브 앱 전용 폴더(drive.appdata) 권한을 받는다.
@@ -168,6 +177,123 @@ public class SikdanPlugin extends Plugin {
             call.resolve(r);
         } catch (Exception e) {
             call.reject("파일을 저장하지 못했어요");
+        }
+    }
+
+    // ---------- 고른 파일 다시 읽기 ----------
+
+    private static final String PICKED_PREFS = "sikdan_picked";
+    private static final int PICKED_MAX = 20 * 1024 * 1024;
+
+    private SharedPreferences pickedPrefs() {
+        return getContext().getSharedPreferences(PICKED_PREFS, Context.MODE_PRIVATE);
+    }
+
+    @PluginMethod
+    public void pickFile(PluginCall call) {
+        if (call.getString("key", "").isEmpty()) {
+            call.reject("고를 파일 이름표가 없어요");
+            return;
+        }
+        // 드라이브가 .gz 의 종류를 여러 가지로 알려 줘서 종류로 거르지 않는다(내용은 화면 쪽에서 확인)
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(call, i, "pickFileResult");
+        } catch (ActivityNotFoundException e) {
+            call.reject("파일을 고를 앱이 없어요");
+        }
+    }
+
+    @ActivityCallback
+    private void pickFileResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result.getData();
+        if (result.getResultCode() != Activity.RESULT_OK || data == null || data.getData() == null) {
+            call.resolve(new JSObject());
+            return;
+        }
+        Uri uri = data.getData();
+        String key = call.getString("key", "");
+        try {
+            getContext().getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException e) {
+            // 계속 읽을 권한을 안 주는 앱이면 이번만 읽는다(다음에는 다시 골라야 한다)
+        }
+        String old = pickedPrefs().getString(key, null);
+        if (old != null && !old.equals(uri.toString())) release(Uri.parse(old));
+        pickedPrefs().edit().putString(key, uri.toString()).apply();
+        readAsync(call, uri);
+    }
+
+    @PluginMethod
+    public void readPicked(PluginCall call) {
+        String saved = pickedPrefs().getString(call.getString("key", ""), null);
+        if (saved == null) {
+            call.resolve(new JSObject());
+            return;
+        }
+        readAsync(call, Uri.parse(saved));
+    }
+
+    @PluginMethod
+    public void forgetPicked(PluginCall call) {
+        String key = call.getString("key", "");
+        String saved = pickedPrefs().getString(key, null);
+        if (saved != null) release(Uri.parse(saved));
+        pickedPrefs().edit().remove(key).apply();
+        call.resolve();
+    }
+
+    private void release(Uri uri) {
+        try {
+            getContext().getContentResolver().releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException e) {
+            // 이미 없는 권한
+        }
+    }
+
+    // 드라이브 파일은 여는 동안 내려받으므로 화면이 멈추지 않게 따로 읽는다
+    private void readAsync(PluginCall call, Uri uri) {
+        new Thread(() -> {
+            try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
+                if (in == null) throw new java.io.FileNotFoundException();
+                ByteArrayOutputStream out = new ByteArrayOutputStream();
+                byte[] buf = new byte[64 * 1024];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    if (out.size() > PICKED_MAX) {
+                        call.reject("파일이 너무 커요", "big");
+                        return;
+                    }
+                }
+                JSObject r = new JSObject();
+                describe(uri, r);
+                r.put("data", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+                call.resolve(r);
+            } catch (SecurityException e) {
+                call.reject("파일을 볼 권한이 없어졌어요. 파일을 다시 골라 주세요.", "gone");
+            } catch (java.io.FileNotFoundException e) {
+                call.reject("고른 파일을 열지 못했어요. 인터넷 연결을 확인하거나 파일을 다시 골라 주세요.", "missing");
+            } catch (Exception e) {
+                call.reject("파일을 읽지 못했어요. 인터넷 연결을 확인해 주세요.", "read");
+            }
+        }).start();
+    }
+
+    private void describe(Uri uri, JSObject r) {
+        String[] cols = { OpenableColumns.DISPLAY_NAME, DocumentsContract.Document.COLUMN_LAST_MODIFIED };
+        try (Cursor c = getContext().getContentResolver().query(uri, cols, null, null, null)) {
+            if (c == null || !c.moveToFirst()) return;
+            int name = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+            int time = c.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED);
+            if (name >= 0) r.put("name", c.getString(name));
+            if (time >= 0) r.put("modified", c.getLong(time));
+        } catch (Exception e) {
+            // 이름·시각은 없어도 된다
         }
     }
 

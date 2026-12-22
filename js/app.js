@@ -8,6 +8,7 @@ import * as N from './nutrition.js';
 import './alerts.js'; // globalThis.sikdanAlerts (서비스 워커와 같이 씀)
 import * as NATIVE from './native.js'; // 안드로이드 앱에서만 일한다
 import * as MEDIA from './media.js';
+import * as H from './helios.js'; // 헬리오스에 적어 둔 식단 계획 가져오기
 import * as PLAYER from './player.js'; // 레시피 영상을 앱 안에서 이어 보기
 import { createPlanner, progressText, sameKeys } from './planner.js';
 import { createStore, exportBackup, importBackup } from './store.js';
@@ -98,6 +99,7 @@ const ICONS = {
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2.5M9 2h6"/>',
   camera: '<path d="M4 7h3l2-3h6l2 3h3a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="4"/>',
   bell: '<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  inbox: '<path d="M12 3v10M8 9.5l4 4 4-4"/><path d="M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/>',
   send: '<path d="M4 12l16-8-6 16-2.5-6.5z"/><path d="M11.5 13.5L20 4"/>',
   cloud: '<path d="M7 18a4.5 4.5 0 0 1-.6-9A6 6 0 0 1 17.8 8.6 4.5 4.5 0 0 1 17.5 18z"/><path d="M9.5 13.5l2.5-2.5 2.5 2.5M12 11v5"/>',
   spark: '<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/>',
@@ -240,6 +242,9 @@ function dishNutri(s, dish, servings) {
   return N.dishNutrition(s, dish, K.dishIngredients(s, dish, servings), servings);
 }
 
+// 요리하지 않는 끼니(헬리오스에 외식·사 온 음식 등으로 적은 칸)
+const isOut = (slot) => Boolean(slot.out && !slot.cook && !slot.dishes.length);
+
 function mealName(key) {
   return M.MEALS.find((m) => m.key === key.split('-')[1])?.label || '';
 }
@@ -279,6 +284,8 @@ function renderHome(s) {
         ? m.slot.dishes.map((d) => dishButton(start, M.slotKey(dayKey, m.key), d)).join('')
         : '<a class="muted small" href="#/plan">메뉴 정하기</a>'}</div>`).join('')
     : '<p class="muted">오늘은 요리할 끼니가 없어요.</p>';
+  const todayOut = M.MEALS.map((m) => ({ m, slot: M.getSlot(week, M.slotKey(dayKey, m.key)) })).filter((x) => isOut(x.slot))
+    .map((x) => `<p class="muted small">${x.m.label}은 ${esc(x.slot.out)}</p>`).join('');
   let nextLine = '';
   if (next && next.date === t) {
     nextLine = next.missing.length
@@ -299,9 +306,9 @@ function renderHome(s) {
 
   const weekRows = M.weekDates(start).map((d) => {
     const cells = M.MEALS.map((m) => ({ m, slot: M.getSlot(week, M.slotKey(d.key, m.key)) }))
-      .filter((c) => c.slot.cook);
+      .filter((c) => c.slot.cook || isOut(c.slot));
     const body = cells.length
-      ? cells.map((c) => `<span class="mini"><i>${c.m.label}</i> ${c.slot.dishes.length ? c.slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join(', ') : '<em>비어 있음</em>'}</span>`).join('')
+      ? cells.map((c) => `<span class="mini"><i>${c.m.label}</i> ${isOut(c.slot) ? `<span class="muted">${esc(c.slot.out)}</span>` : c.slot.dishes.length ? c.slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join(', ') : '<em>비어 있음</em>'}</span>`).join('')
       : '<span class="muted">쉬는 날</span>';
     return `<li class="${d.date === t ? 'is-today' : d.date < t ? 'past' : ''}"><a href="#/plan"><span class="d">${d.label}</span><div>${body}</div></a></li>`;
   }).join('');
@@ -318,6 +325,7 @@ function renderHome(s) {
     <section class="card today-card">
       <div class="card-head"><h2>오늘</h2>${progress.dishes ? `<div class="bar" aria-label="이번 주 ${progress.dishes}개 중 ${progress.cooked}개 만듦"><i style="width:${Math.round((progress.cooked / progress.dishes) * 100)}%"></i></div>` : ''}</div>
       ${todayDishes}
+      ${todayOut}
       ${nextLine}
     </section>
     ${renderLeftovers(s, t)}
@@ -627,7 +635,7 @@ function renderPlan(s) {
         const key = M.slotKey(d.key, m.key);
         const slot = M.getSlot(week, key);
         return `<td><button class="cell ${slot.cook ? 'cook' : ''}" data-key="${key}" draggable="true" aria-label="${d.label} ${m.label}">
-          ${slot.dishes.length ? slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.locked ? icon('lock', 'tiny') : ''}${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join('') : slot.cook ? '<em>+</em>' : '<em class="off">·</em>'}
+          ${slot.dishes.length ? slot.dishes.map((x) => `<span class="${x.cookedAt ? 'done' : ''}">${x.locked ? icon('lock', 'tiny') : ''}${x.cookedAt ? icon('check', 'tiny') : ''}${esc(x.name)}</span>`).join('') : slot.cook ? '<em>+</em>' : isOut(slot) ? `<em class="out">${esc(slot.out)}</em>` : '<em class="off">·</em>'}
         </button></td>`;
       }).join('')}
     </tr>`).join('');
@@ -638,12 +646,14 @@ function renderPlan(s) {
       <button class="icon-btn" id="wk-next" aria-label="다음 주">${icon('right')}</button>
     </div>
     <p class="muted small center">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움 · 칸을 눌러 메뉴·레시피를 보고, 끌어서 옮겨요.</p>
+    ${heliosAskHtml(s)}
     <table class="plan"><thead><tr><th></th>${meals.map((m) => `<th scope="col">${m.label}</th>`).join('')}</tr></thead>
       <tbody>${rows}</tbody></table>
     <div class="row center wrap">
       ${ui.weekOffset !== 0 ? '<button class="btn ghost" id="wk-now">이번 주로</button>' : ''}
       <button type="button" class="btn ghost" id="ahead-open">${icon('plus')}날짜 정해 미리 적기</button>
       <button type="button" class="btn ghost" id="batch-open">${icon('timer')}반찬 몰아 만들기</button>
+      <button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button>
       <button type="button" class="btn ghost" id="helios-open">${icon('send')}하루판으로 보내기</button>
       <a class="btn ghost" href="#/recipes">${icon('memo')}레시피 보관함</a>
     </div>
@@ -707,6 +717,16 @@ bind.plan = (s) => {
     b.onclick = () => { ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), b.dataset.goweek) / 7); render(); };
   });
   $('#helios-open').onclick = () => openHelios(start);
+  $('#helios-in').onclick = () => openHeliosIn();
+  document.querySelectorAll('[data-hask]').forEach((b) => {
+    b.onclick = () => {
+      const [id, choice] = b.dataset.hask.split('#');
+      store.update((st) => H.resolveAsk(st, id, choice));
+      const [date, meal] = id.split('|');
+      followCookKeys([{ date, meal }]);
+      toast(choice === 'keep' ? '식단표 메뉴를 그대로 뒀어요.' : choice === 'both' ? '두 메뉴를 다 넣었어요.' : '헬리오스에 맞췄어요.');
+    };
+  });
   document.querySelectorAll('.cell').forEach((c) => {
     c.onclick = () => editSlot(start, c.dataset.key);
     c.ondragstart = (e) => { e.dataTransfer.setData('text/plain', c.dataset.key); c.classList.add('dragging'); };
@@ -817,6 +837,184 @@ function openHelios(start) {
   });
 }
 
+// ---------- 헬리오스에서 식단 계획 가져오기 ----------
+
+const HELIOS_KEY = 'helios';
+const HELIOS_META = 'sikdan:helios-in'; // 이 기기에서 고른 파일과 마지막으로 읽은 때
+const HELIOS_EVERY = 10 * 60 * 1000;
+const heliosIn = { busy: false, triedAt: 0 };
+
+function heliosMeta() {
+  try {
+    return JSON.parse(globalThis.localStorage?.getItem(HELIOS_META) || 'null') || {};
+  } catch {
+    return {};
+  }
+}
+
+function setHeliosMeta(m) {
+  try {
+    globalThis.localStorage?.setItem(HELIOS_META, JSON.stringify(m ? { ...heliosMeta(), ...m } : {}));
+  } catch {
+    // 기억 못 하면 다음에 다시 고른다
+  }
+}
+
+const heliosLinked = () => NATIVE.has('pick') && Boolean(heliosMeta().linked);
+
+// 식단 계획을 하던 중이면 방금 바뀐 칸을 '요리할 칸'에도 맞춘다(빠뜨리면 계획을 마칠 때 그 칸이 꺼진다)
+function followCookKeys(items) {
+  const c = ui.checkup;
+  if (!c || c.step >= 4) return;
+  const week = M.getWeek(store.get(), c.target);
+  for (const x of items) {
+    if (M.weekStart(x.date) !== c.target) continue;
+    const key = M.slotKey(M.dayKeyOf(x.date), x.meal);
+    c.keys = c.keys.filter((k) => k !== key);
+    if (M.getSlot(week, key).cook) c.keys.push(key);
+  }
+}
+
+// 읽은 파일을 식단표에 합친다. 바뀐 것이 없으면 기록을 건드리지 않는다.
+async function applyHelios(file) {
+  const snap = await H.readSnapshot(file.bytes);
+  const plans = H.plansFrom(snap, today());
+  const r = H.mergePlans(store.get(), plans, today());
+  if (r.dirty) {
+    store.update(() => r.state);
+    followCookKeys([...r.added, ...r.changed, ...r.removed, ...r.out]);
+  }
+  setHeliosMeta({ snapshotAt: plans.at, readAt: new Date().toISOString(), error: '' });
+  return r;
+}
+
+// 앱을 열거나 돌아왔을 때 조용히 다시 읽는다(안드로이드 앱에서 파일을 한 번 고른 뒤부터)
+async function refreshHelios({ force = false } = {}) {
+  if (!heliosLinked() || heliosIn.busy) return null;
+  if (!force && Date.now() - heliosIn.triedAt < HELIOS_EVERY) return null;
+  heliosIn.busy = true;
+  heliosIn.triedAt = Date.now();
+  try {
+    const file = await NATIVE.readPicked(HELIOS_KEY);
+    if (!file) throw new Error('헬리오스 파일을 다시 골라 주세요.');
+    const r = await applyHelios(file);
+    if (!force && r.dirty && (r.added.length || r.changed.length || r.removed.length || r.asks.length)) toast(H.resultText(r), 4000);
+    return r;
+  } catch (e) {
+    setHeliosMeta({ error: e.message || '헬리오스 파일을 읽지 못했어요.' });
+    if (force) throw e;
+    return null;
+  } finally {
+    heliosIn.busy = false;
+  }
+}
+
+function dayText(date) {
+  return `${M.formatMonthDay(date)} ${M.DAYS.find((d) => d.key === M.dayKeyOf(date)).label}`;
+}
+
+const mealLabel = (key) => M.MEALS.find((m) => m.key === key)?.label || '';
+
+// 식단표에 이미 다른 메뉴가 있어서 골라야 하는 칸
+function heliosAskHtml(s) {
+  const asks = H.listAsks(s, today());
+  if (!asks.length) return '';
+  return `<section class="card helios-ask"><h3>헬리오스와 다른 칸 ${asks.length}개</h3>
+    <p class="muted small">식단표에 이미 메뉴가 있어서 바꾸지 않았어요. 어느 쪽으로 할지 골라 주세요.</p>
+    <ul class="plain">${asks.map((a) => `<li><b>${dayText(a.date)} ${mealLabel(a.meal)}</b>
+      <small>헬리오스: ${esc(a.menu.text)}<br>식단표: ${esc(a.current.join(', ') || '비어 있음')}</small>
+      <div class="row wrap"><button type="button" class="chip" data-hask="${a.id}#helios">헬리오스로 바꾸기</button>
+        <button type="button" class="chip" data-hask="${a.id}#keep">식단표 그대로</button>
+        ${a.menu.kind === 'dish' ? `<button type="button" class="chip" data-hask="${a.id}#both">둘 다</button>` : ''}</div></li>`).join('')}</ul></section>`;
+}
+
+function heliosResultHtml(r) {
+  const s = store.get();
+  const row = (label, list) => (list.length ? `<li><b>${label} ${list.length}개</b><br><small>${list.map((x) => `${dayText(x.date)} ${mealLabel(x.meal)} ${esc(x.text)}`).join(' · ')}</small></li>` : '');
+  const hidden = [...new Set([...r.added, ...r.changed, ...r.out].map((x) => x.meal))].filter((k) => !s.settings.visibleMeals.includes(k));
+  return `<p class="notice">${esc(H.resultText(r))}</p>
+    <ul class="plain">${row('새로 넣음', r.added)}${row('바꿈', r.changed)}${row('헬리오스에서 지워서 뺌', r.removed)}${row('요리 안 하는 끼니', r.out)}</ul>
+    ${r.out.length ? '<p class="muted small">외식이나 사 온 음식은 레시피와 장보기를 만들지 않아요.</p>' : ''}
+    ${r.asks.length ? `<p class="notice warn">식단표에 이미 메뉴가 있는 칸 ${r.asks.length}개는 바꾸지 않았어요. 식단표 위쪽에서 골라 주세요.</p>` : ''}
+    ${hidden.length ? `<p class="notice warn">${hidden.map(mealLabel).join('·')}이 식단표에 안 보이게 돼 있어요. 설정의 '식단표에 보일 끼니'에서 켜 주세요.</p>` : ''}`;
+}
+
+// 웹에서는 파일을 그때그때 고른다
+function chooseWebFile() {
+  return new Promise((resolve) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.onchange = async () => {
+      const f = input.files?.[0];
+      resolve(f ? { name: f.name, modified: f.lastModified, bytes: new Uint8Array(await f.arrayBuffer()) } : null);
+    };
+    input.oncancel = () => resolve(null);
+    input.click();
+  });
+}
+
+function openHeliosIn(result = null) {
+  const native = NATIVE.has('pick');
+  const meta = heliosMeta();
+  const linked = heliosLinked();
+  const oldApp = NATIVE.isNative() && !native;
+  const stale = meta.snapshotAt && Date.now() - Date.parse(meta.snapshotAt) > 2 * 24 * 60 * 60 * 1000;
+  openDialog(`
+    <h2>헬리오스에서 가져오기</h2>
+    ${result ? heliosResultHtml(result) : '<p class="small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣어요. 헬리오스 기록은 읽기만 해요.</p>'}
+    ${meta.snapshotAt ? `<p class="small">헬리오스가 ${fmtTime(meta.snapshotAt)}에 올린 내용이에요.${stale ? ' 며칠 지난 내용이라, 컴퓨터의 헬리오스와 구글 드라이브가 켜져 있는지 봐 주세요.' : ''}</p>` : ''}
+    ${meta.error && !result ? `<p class="notice warn">${esc(meta.error)}</p>` : ''}
+    ${linked
+      ? '<p class="muted small">앱을 열 때마다 새 내용이 있는지 보고 알아서 맞춰요. 식단표에서 고친 칸은 덮어쓰지 않고 물어봐요.</p>'
+      : `<ol class="small"><li>아래 버튼을 누르고 <b>구글 드라이브</b>를 골라요.</li><li><b>내 드라이브 → Helios → _sync → pc</b> 로 들어가요.</li><li><b>snapshot.json.gz</b> 를 눌러요.</li></ol>
+        <p class="muted small">${native ? '한 번만 고르면 다음부터는 앱을 열 때 알아서 맞춰요. 이 앱은 고른 파일 하나만 볼 수 있어요.' : '웹에서는 가져올 때마다 파일을 골라요. 안드로이드 앱에서는 한 번만 고르면 돼요.'}</p>`}
+    ${oldApp ? '<p class="notice warn">파일을 기억해 두려면 앱을 새 버전으로 업데이트해 주세요.</p>' : ''}
+    <div class="row wrap">
+      ${linked ? `<button type="button" class="btn" data-act="again">${icon('inbox')}지금 가져오기</button>` : ''}
+      <button type="button" class="btn ${linked ? 'ghost' : ''}" data-act="pick">${linked ? '파일 다시 고르기' : '헬리오스 파일 고르기'}</button>
+      ${linked ? '<button type="button" class="btn ghost" data-act="off">연결 끊기</button>' : ''}
+    </div>
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button></div>`, (form) => {
+    const run = async (btn, fn) => {
+      const label = btn.innerHTML;
+      btn.disabled = true;
+      btn.textContent = '읽는 중…';
+      try {
+        const r = await fn();
+        if (r) return openHeliosIn(r);
+      } catch (e) {
+        toast(e.message || '헬리오스 파일을 읽지 못했어요.', 5000);
+      }
+      btn.disabled = false;
+      btn.innerHTML = label;
+      return null;
+    };
+    form.querySelector('[data-act="again"]')?.addEventListener('click', (e) => run(e.currentTarget, () => refreshHelios({ force: true })));
+    form.querySelector('[data-act="pick"]').onclick = (e) => run(e.currentTarget, async () => {
+      const file = native ? await NATIVE.pickFile(HELIOS_KEY) : await chooseWebFile();
+      if (!file) return null;
+      try {
+        const r = await applyHelios(file);
+        if (native) setHeliosMeta({ linked: true, name: file.name });
+        return r;
+      } catch (err) {
+        // 다른 파일을 골랐으면 기억하지 않는다
+        if (native) {
+          await NATIVE.forgetPicked(HELIOS_KEY).catch(() => {});
+          setHeliosMeta({ linked: false });
+        }
+        throw err;
+      }
+    });
+    form.querySelector('[data-act="off"]')?.addEventListener('click', async () => {
+      await NATIVE.forgetPicked(HELIOS_KEY).catch(() => {});
+      setHeliosMeta(null);
+      openHeliosIn();
+      toast('연결을 끊었어요. 이미 가져온 메뉴는 식단표에 그대로 있어요.', 3500);
+    });
+  });
+}
+
 function slotName(key) {
   const [dk, mk] = key.split('-');
   return `${M.DAYS.find((d) => d.key === dk).label} ${M.MEALS.find((m) => m.key === mk).label}`;
@@ -830,10 +1028,11 @@ function editSlot(start, key) {
   const others = M.DAYS.flatMap((d) => M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key)).map((m) => M.slotKey(d.key, m.key))).filter((k) => k !== key);
   const info = (d) => {
     const n = d.leftover ? null : dishNutri(s, d, servings);
-    return [d.leftover ? '남은 음식' : K.ROLES[d.role], d.minutes ? `${d.minutes}분` : '', n?.kcal ? `1인분 약 ${n.kcal.toLocaleString('ko-KR')}kcal` : '', d.prepped && !d.cookedAt ? `${M.formatMonthDay(d.prepped)} 미리 만듦` : '', d.cookedAt ? `${M.formatMonthDay(d.cookedAt)} ${d.leftover ? '먹음' : '만듦'}` : '', d.rating === 'good' ? '좋았어요' : d.rating === 'bad' ? '별로였어요' : ''].filter(Boolean).join(' · ');
+    return [d.leftover ? '남은 음식' : K.ROLES[d.role], d.helios ? '헬리오스에서' : '', d.minutes ? `${d.minutes}분` : '', n?.kcal ? `1인분 약 ${n.kcal.toLocaleString('ko-KR')}kcal` : '', d.prepped && !d.cookedAt ? `${M.formatMonthDay(d.prepped)} 미리 만듦` : '', d.cookedAt ? `${M.formatMonthDay(d.cookedAt)} ${d.leftover ? '먹음' : '만듦'}` : '', d.rating === 'good' ? '좋았어요' : d.rating === 'bad' ? '별로였어요' : ''].filter(Boolean).join(' · ');
   };
   openDialog(`
     <h2>${slotName(key)} <small>${M.weekLabel(start)}</small></h2>
+    ${isOut(slot) ? `<p class="notice">헬리오스에 '${esc(slot.out)}'(으)로 적혀 있어서 요리하지 않는 끼니로 뒀어요. 요리하려면 아래에 메뉴를 적어 주세요.</p>` : ''}
     <label class="check"><input type="checkbox" name="cook" ${slot.cook ? 'checked' : ''}> 이 끼니에 요리해요</label>
     ${slot.dishes.length ? `<ul class="dish-list">${slot.dishes.map((d) => `<li class="${d.cookedAt ? 'done' : ''}">
       <div><b>${esc(d.name)}</b>${info(d) ? `<small class="muted">${esc(info(d))}</small>` : ''}</div>
@@ -1688,7 +1887,7 @@ function renderCheckup(s) {
     const past = pastDays(c.target);
     body = `<p>${M.weekLabel(c.target)}에 요리할 끼니를 골라요. 고른 칸만 AI가 채워요.${past.length ? ' 이미 지난 날은 그대로 둬요.' : ''}</p>
       <table class="slotpick"><thead><tr><th></th>${meals.map((m) => `<th>${m.label}</th>`).join('')}</tr></thead><tbody>
-      ${M.DAYS.map((d, i) => { const gone = past.includes(d.key); return `<tr${gone ? ' class="muted"' : ''}><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''} ${gone ? 'disabled' : ''}></td>`; }).join('')}</tr>`; }).join('')}
+      ${M.DAYS.map((d, i) => { const gone = past.includes(d.key); return `<tr${gone ? ' class="muted"' : ''}><th>${d.label}<small>${M.formatMonthDay(M.addDays(c.target, i))}</small></th>${meals.map((m) => { const k = M.slotKey(d.key, m.key); return `<td><input type="checkbox" data-slot="${k}" aria-label="${d.label} ${m.label}" ${c.keys.includes(k) ? 'checked' : ''} ${gone ? 'disabled' : ''}>${isOut(M.getSlot(M.getWeek(s, c.target), k)) ? `<small class="muted">${esc(M.getSlot(M.getWeek(s, c.target), k).out)}</small>` : ''}</td>`; }).join('')}</tr>`; }).join('')}
       </tbody></table>
       <p class="muted small">요리할 칸 ${c.keys.length}개 · 끼니별 인원은 식단표에서 칸을 눌러 바꿔요(기본 ${s.settings.people}명).</p>
       ${plannedList(s, c.target)}`;
@@ -1975,6 +2174,11 @@ function renderSettings(s) {
       <p class="muted small" id="notify-state">${esc(notifyStatus())}</p>
       <div class="row"><button type="button" class="btn ghost" id="notify-test">${icon('bell')}알림 시험</button></div>
 
+      <h2>헬리오스에서 가져오기</h2>
+      <p class="muted small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣어요. ${heliosLinked() ? `연결돼 있어요. 마지막으로 읽은 때 ${fmtTime(heliosMeta().readAt)}` : NATIVE.has('pick') ? '파일을 한 번 고르면 앱을 열 때마다 알아서 맞춰요.' : '웹에서는 가져올 때마다 파일을 골라요.'}</p>
+      ${heliosMeta().error ? `<p class="notice warn">${esc(heliosMeta().error)}</p>` : ''}
+      <div class="row"><button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button></div>
+
       <h2>하루판 연결</h2>
       <p class="muted small">식단표의 '하루판으로 보내기'는 복사·파일로 언제든 쓸 수 있어요. 아래를 채우면 바로 보내기도 돼요. 하루판 서버가 https 주소이고 이 사이트의 요청을 허용해야 해요.</p>
       <label>하루판 서버 주소<input name="heliosUrl" autocomplete="off" spellcheck="false" placeholder="https://…" value="${esc(st.heliosUrl || '')}"></label>
@@ -2006,7 +2210,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.7 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.8 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -2070,6 +2274,7 @@ bind.settings = () => {
     const el = $('#notify-state');
     if (el) el.textContent = notifyStatus();
   };
+  $('#helios-in').onclick = () => openHeliosIn();
   $('#sync-go').onclick = () => {
     const f = new FormData($('#settings'));
     const id = String(f.get('googleClientId') || '').trim();
@@ -2286,6 +2491,13 @@ function watchSync() {
   });
 }
 
+// 드라이브 동기화가 끝난 기록에 헬리오스 계획을 합친다(먼저 합치면 다른 기기 기록과 엇갈린다)
+async function openRefresh() {
+  if (!heliosLinked()) return;
+  for (let i = 0; i < 40 && sync.busy; i++) await new Promise((r) => setTimeout(r, 250));
+  await refreshHelios();
+}
+
 // ---------- 시작 ----------
 
 function readShare() {
@@ -2393,6 +2605,10 @@ async function startNative() {
     alertTimer = setTimeout(() => setupAlerts(), 3000);
   });
   if (nativeDriveLinked() && store.get().settings.driveAuto) syncNow();
+  openRefresh();
+  document.addEventListener?.('visibilitychange', () => {
+    if (document.visibilityState === 'visible') openRefresh();
+  });
 }
 
 async function start() {
@@ -2428,6 +2644,6 @@ async function start() {
 }
 
 // 화면 시험(test/ui-smoke)에서 창을 바로 열어 보려고 둔다.
-globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHelios, openPhotoAdd, openSavedRecipe, planner };
+globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHelios, openHeliosIn, openPhotoAdd, openSavedRecipe, planner };
 
 start();

@@ -480,8 +480,8 @@ export function setCookSlots(state, start, keys) {
     for (const m of M.MEALS) {
       const k = M.slotKey(d.key, m.key);
       const on = keys.includes(k);
-      const slot = slots[k] || { cook: false, dishes: [] };
-      if (on || slot.cook) slots[k] = { ...slot, cook: on };
+      const { out, ...slot } = slots[k] || { cook: false, dishes: [] };
+      if (on || slot.cook) slots[k] = { ...slot, cook: on }; // 요리하기로 고르면 외식 표시(out)는 지운다
     }
   }
   return { ...state, weeks: { ...state.weeks, [start]: { ...week, slots } } };

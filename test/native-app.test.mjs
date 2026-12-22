@@ -2,6 +2,7 @@
 // 가짜 플러그인을 깔고 app.js 를 불러와 공유 받기·알림·설정 화면을 확인한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { gzipSync } from 'node:zlib';
 import * as M from '../js/model.js';
 
 function fakeEl() {
@@ -61,6 +62,17 @@ globalThis.document = {
 Object.defineProperty(globalThis, 'navigator', { value: {}, configurable: true });
 
 const calls = [];
+// 휴대폰에서 고른 헬리오스 사본(지어낸 것). 내일 점심 계획이 하나 있다.
+const tomorrow = M.addDays(today, 1);
+const helios = {
+  picked: true,
+  text: '제육볶음',
+  data() {
+    const snap = { v: 1, at: new Date().toISOString(), date: today, items: { [`agenda?date=${tomorrow}`]: { life: { meals: [{ slot: 'lunch', text: this.text, plan: true }] } } } };
+    return gzipSync(JSON.stringify(snap)).toString('base64');
+  },
+};
+globalThis.localStorage.data['sikdan:helios-in'] = JSON.stringify({ linked: true, name: 'snapshot.json.gz' });
 globalThis.Capacitor = {
   isNativePlatform: () => true,
   Plugins: {
@@ -71,6 +83,9 @@ globalThis.Capacitor = {
       copyText: async () => {},
       saveFile: async () => ({ saved: true }),
       googleToken: async () => ({ token: 'tok' }),
+      pickFile: async () => ({ name: 'snapshot.json.gz', data: helios.data() }),
+      readPicked: async (o) => { calls.push(['readPicked', o.key]); return { name: 'snapshot.json.gz', data: helios.data() }; },
+      forgetPicked: async () => { helios.picked = false; },
     },
     LocalNotifications: {
       addListener: async () => {},
@@ -108,4 +123,15 @@ test('앱 안: 설정에 알림 시각과 휴대폰 구글 계정 연결 안내'
     assert.ok(html.includes(text), `설정 화면에 "${text}" 없음`);
   }
   assert.match(html, /<label hidden>구글 클라이언트 ID/);
+});
+
+test('앱 안: 한 번 고른 헬리오스 파일을 앱을 열 때 다시 읽어 식단표에 넣음', async () => {
+  for (let i = 0; i < 40 && !JSON.parse(localStorage.data['sikdan:helios-in']).readAt; i++) await new Promise((r) => setTimeout(r, 25));
+  assert.deepEqual(calls.filter((c) => c[0] === 'readPicked'), [['readPicked', 'helios']]);
+  const saved = JSON.parse(localStorage.data['sikdan:state']);
+  const slot = saved.weeks[M.weekStart(tomorrow)].slots[M.slotKey(M.dayKeyOf(tomorrow), 'lunch')];
+  assert.deepEqual(slot.dishes.map((d) => d.name), ['제육볶음']);
+  assert.equal(JSON.parse(localStorage.data['sikdan:helios-in']).error, '');
+  globalThis.__sikdan.openHeliosIn();
+  for (const text of ['지금 가져오기', '연결 끊기', '덮어쓰지 않고 물어봐요']) assert.ok(dialogEl.innerHTML.includes(text), `가져오기 창에 "${text}" 없음`);
 });
