@@ -606,6 +606,41 @@ export async function videoStepTimesAI(settings, recipe, fetchImpl) {
   return askJson(settings, videoStepsPrompt(recipe, recipe.video), (d) => validateStepTimes(d, recipe.steps.length), fetchImpl);
 }
 
+// 메뉴 이름만 보고 장볼 재료를 정한다(레시피는 만들지 않아 한 번에 여러 메뉴를 물을 수 있다)
+export function dishIngredientsPrompt(state, dishes, today) {
+  return {
+    system: BASE_SYSTEM,
+    user: `아래 메뉴마다 장볼 때 필요한 재료와 양을 적어 주세요.
+- dishes 의 순서 번호(no)를 그대로 쓰고, 메뉴를 바꾸거나 빼지 않습니다.
+- 양은 그 메뉴의 servings(인원) 전체에 드는 양을 숫자와 단위(g, 개, 모, 단, 봉, ml, 큰술 등)로 적습니다.
+- staples(기본 양념)는 집에 있다고 보고 적지 않습니다. 밥과 같이 먹는 요리는 밥(쌀)도 적지 않고, 덮밥·볶음밥처럼 밥이 들어가는 요리만 쌀을 적습니다.
+- fridge 에 있는 재료와 같은 것이면 그 이름을 그대로 씁니다. 여러 메뉴에 드는 같은 재료는 이름과 단위를 똑같이 적습니다.
+- dislikes 재료는 메뉴 이름에 들어 있을 때만 적습니다.
+- 어떤 음식인지 알 수 없으면 ingredients 를 빈 배열로 둡니다.
+
+형식: {"dishes":[{"no":1,"ingredients":[{"name":"","qty":300,"unit":"g"}]}]}
+
+자료:
+${JSON.stringify({ dishes: dishes.map((d, i) => ({ no: i + 1, name: d.name, servings: d.servings })), fridge: fridgeLines(state, today).map((f) => `${f.name} ${f.amount}`), staples: state.settings.staples, dislikes: state.settings.dislikes }, null, 1)}`,
+    maxTokens: 8000,
+  };
+}
+
+// → 메뉴 순서대로 재료 목록(모르는 메뉴는 빈 목록)
+export function validateDishIngredients(data, count) {
+  const list = Array.isArray(data) ? data : data?.dishes;
+  if (!Array.isArray(list)) return { ok: false, errors: ['dishes 배열이 없음'] };
+  const out = Array.from({ length: count }, () => []);
+  let hit = 0;
+  for (const x of list) {
+    const i = Math.round(Number(x?.no)) - 1;
+    if (!(i >= 0 && i < count)) continue;
+    hit++;
+    out[i] = cleanIngredients(x.ingredients).slice(0, 25);
+  }
+  return hit ? { ok: true, value: out } : { ok: false, errors: ['no 가 맞는 메뉴가 없음'] };
+}
+
 // 사진(냉장고·장바구니·영수증)에서 재료 뽑기
 export function photoPrompt(today, kind = 'fridge') {
   const what = kind === 'receipt'
@@ -628,6 +663,16 @@ export function photoPrompt(today, kind = 'fridge') {
 
 export async function parseIngredientsAI(settings, text, today, fetchImpl) {
   return askJson(settings, ingredientPrompt(text, today), validateParsedIngredients, fetchImpl);
+}
+
+// 이름만 있는 메뉴들의 재료를 한 번에 묻는다. dishes: [{ name, servings }] → { 정리한 이름: { ingredients, servings, from } }
+export async function dishIngredientsAI(state, dishes, today, fetchImpl) {
+  const found = await askJson(state.settings, dishIngredientsPrompt(state, dishes, today), (d) => validateDishIngredients(d, dishes.length), fetchImpl);
+  const out = {};
+  dishes.forEach((d, i) => {
+    if (found[i]?.length) out[K.normName(d.name)] = { ingredients: found[i], servings: d.servings, from: 'ai' };
+  });
+  return out;
 }
 
 export async function memoInfoAI(settings, memo, videoTitle, fetchImpl) {
@@ -656,7 +701,7 @@ function recipeInput(state, dish, servings, today) {
       name: dish.name,
       servings,
       minutes: dish.minutes,
-      ingredients: dish.ingredients,
+      ingredients: dish.filled === 'table' ? [] : dish.ingredients, // 어림으로 채운 재료에는 맞추지 않는다
       fridge: fridgeLines(state, today).map((f) => `${f.name} ${f.amount}`),
       staples: state.settings.staples,
       dislikes: state.settings.dislikes,

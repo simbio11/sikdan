@@ -137,12 +137,15 @@ const slotAt = (state, p) => M.getSlot(M.getWeek(state, p.start), p.key);
 const hasDish = (slot, name) => slot.dishes.some((d) => K.normName(d.name) === K.normName(name));
 const records = (state) => (isObj(state.helios?.slots) ? state.helios.slots : {});
 
-// 가져온 뒤 아무도 손대지 않은 칸인지(이름·레시피·재료·평가·고정이 그대로이고 다른 요리도 없음)
+// 가져온 뒤 아무도 손대지 않은 칸인지(이름·레시피·재료·평가·고정이 그대로이고 다른 요리도 없음).
+// 장보기의 '재료 한 번에 채우기'로 앱이 채운 재료는 손댄 것으로 보지 않는다(직접 적은 재료는 손댄 것).
+const autoFilled = (d) => d.filled === 'table' || d.filled === 'ai';
+const PLAIN = ['id', 'name', 'helios'];
 function untouched(slot, rec) {
   if (!rec) return false;
   if (rec.kind === 'out') return !slot.dishes.length && !slot.cook && slot.out === rec.text;
   const ids = rec.ids || [];
-  return ids.length > 0 && slot.dishes.length === ids.length && slot.dishes.every((d) => ids.includes(d.id) && d.helios && Object.keys(d).every((k) => ['id', 'name', 'helios'].includes(k)));
+  return ids.length > 0 && slot.dishes.length === ids.length && slot.dishes.every((d) => ids.includes(d.id) && d.helios && Object.keys(d).every((k) => PLAIN.includes(k) || (autoFilled(d) && ['ingredients', 'servings', 'filled'].includes(k))));
 }
 
 function writeSlot(state, p, slot) {

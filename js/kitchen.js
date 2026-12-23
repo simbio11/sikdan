@@ -75,12 +75,12 @@ export function isStaple(name, staples = []) {
 // ---------- 장보기 구역 ----------
 
 export const SECTIONS = [
-  { key: 'veg', label: '채소·과일', words: ['파', '양파', '마늘', '감자', '고구마', '당근', '무', '배추', '양배추', '애호박', '호박', '오이', '버섯', '브로콜리', '파프리카', '피망', '시금치', '상추', '깻잎', '콩나물', '숙주', '부추', '고추', '토마토', '가지', '생강', '청경채', '사과', '바나나', '레몬', '대파', '쪽파', '미나리', '연근', '우엉', '열무', '아보카도'] },
-  { key: 'meat', label: '고기·해산물', words: ['고기', '돼지', '소고기', '닭', '삼겹', '목살', '앞다리', '등심', '안심', '다짐육', '베이컨', '생선', '고등어', '연어', '오징어', '새우', '조개', '바지락', '홍합', '멸치', '참치', '명태', '동태', '갈치', '낙지', '쭈꾸미', '굴'] },
-  { key: 'dairy', label: '계란·유제품', words: ['계란', '우유', '치즈', '버터', '요거트', '요구르트', '생크림'] },
-  { key: 'tofu', label: '두부·가공식품', words: ['두부', '햄', '소시지', '어묵', '유부', '만두', '김치', '김', '맛살', '스팸', '떡'] },
-  { key: 'grain', label: '쌀·면·빵', words: ['쌀', '현미', '잡곡', '라면', '국수', '소면', '파스타', '스파게티', '우동', '당면', '빵', '밀가루', '부침가루', '튀김가루', '전분', '오트밀'] },
-  { key: 'sauce', label: '양념·소스', words: ['간장', '된장', '고추장', '쌈장', '굴소스', '케첩', '마요네즈', '식초', '설탕', '소금', '참기름', '들기름', '올리브유', '식용유', '맛술', '미림', '물엿', '올리고당', '카레', '짜장', '육수', '다시다', '액젓', '후추', '고춧가루', '깨'] },
+  { key: 'veg', label: '채소·과일', words: ['파', '양파', '마늘', '감자', '고구마', '당근', '무', '배추', '양배추', '애호박', '호박', '오이', '버섯', '브로콜리', '파프리카', '피망', '시금치', '상추', '깻잎', '콩나물', '숙주', '부추', '고추', '토마토', '가지', '생강', '청경채', '사과', '바나나', '레몬', '대파', '쪽파', '미나리', '연근', '우엉', '열무', '아보카도', '고사리', '우거지', '샐러드채소'] },
+  { key: 'meat', label: '고기·해산물', words: ['고기', '돼지', '소고기', '닭', '삼겹', '목살', '앞다리', '등심', '안심', '다짐육', '베이컨', '생선', '고등어', '연어', '오징어', '새우', '조개', '바지락', '홍합', '멸치', '참치', '명태', '동태', '갈치', '낙지', '쭈꾸미', '주꾸미', '굴', '갈비', '차돌', '오리', '전복', '해물', '삼치', '황태', '진미채', '돈까스'] },
+  { key: 'dairy', label: '계란·유제품', words: ['계란', '우유', '치즈', '메추리알', '버터', '요거트', '요구르트', '생크림'] },
+  { key: 'tofu', label: '두부·가공식품', words: ['두부', '햄', '소시지', '어묵', '유부', '만두', '김치', '김', '맛살', '스팸', '떡', '청국장', '콩국물', '미역', '견과'] },
+  { key: 'grain', label: '쌀·면·빵', words: ['쌀', '현미', '잡곡', '라면', '국수', '소면', '파스타', '스파게티', '우동', '당면', '빵', '밀가루', '부침가루', '튀김가루', '전분', '오트밀', '면', '사리', '바게트', '또띠아', '라이스페이퍼'] },
+  { key: 'sauce', label: '양념·소스', words: ['간장', '된장', '고추장', '쌈장', '굴소스', '케첩', '마요네즈', '식초', '설탕', '소금', '참기름', '들기름', '올리브유', '식용유', '맛술', '미림', '물엿', '올리고당', '카레', '짜장', '육수', '다시다', '액젓', '후추', '고춧가루', '깨', '들깻가루', '두반장', '춘장', '쯔유', '비빔장', '소스', '파스타소스', '돈까스소스', '드레싱'] },
 ];
 
 export function sectionOf(name) {
@@ -222,6 +222,54 @@ export function computeShopping(state, start, today) {
     });
   }
   return items;
+}
+
+// ---------- 재료 채우기 ----------
+
+// 재료를 몰라 장보기에 못 들어가는 메뉴(오늘부터, 아직 안 만든 것): [{ key, day, meal, dish, servings }]
+export function dishesWithoutIngredients(state, start, today = '') {
+  const week = M.getWeek(state, start);
+  return weekDishes(state, start)
+    .filter((x) => M.getSlot(week, x.key).cook && !x.dish.cookedAt && !x.dish.leftover)
+    .filter((x) => !today || M.addDays(start, M.DAYS.indexOf(x.day)) >= today)
+    .filter((x) => !dishIngredients(state, x.dish, 1).length)
+    .map((x) => ({ ...x, servings: slotServings(state, M.getSlot(week, x.key)) }));
+}
+
+// 어림으로 채운 재료(기본 재료표)를 쓰는 메뉴 이름
+export function guessedDishes(state, start) {
+  const week = M.getWeek(state, start);
+  return unique(weekDishes(state, start)
+    .filter((x) => M.getSlot(week, x.key).cook && !x.dish.cookedAt && x.dish.filled === 'table' && !state.recipes?.[x.dish.recipeId]?.ingredients?.length)
+    .map((x) => x.dish.name));
+}
+
+// 이름별 재료를 재료 없는 메뉴에만 넣는다. 이미 재료나 레시피가 있으면 그대로 둔다.
+// fills: { 정리한 이름: { ingredients, servings, from: 'ai' | 'table' | 'mine' } }
+export function fillIngredients(state, start, fills, today = '') {
+  let next = state;
+  const filled = [];
+  for (const x of dishesWithoutIngredients(state, start, today)) {
+    const f = fills[normName(x.dish.name)];
+    if (!f?.ingredients?.length) continue;
+    const ingredients = scaleList(f.ingredients, x.servings / (f.servings || x.servings));
+    next = mapDish(next, start, x.key, x.dish.id, (d) => ({ ...d, ingredients, servings: x.servings, filled: f.from }));
+    filled.push(x.dish.name);
+  }
+  return { state: next, filled: unique(filled) };
+}
+
+// 같은 이름의 예전 레시피가 있는 메뉴에는 그 레시피를 잇는다.
+export function fillFromRecipes(state, start, today = '') {
+  let next = state;
+  const filled = [];
+  for (const x of dishesWithoutIngredients(state, start, today)) {
+    const r = !x.dish.recipeId && findRecipeByName(next, x.dish.name);
+    if (!r?.ingredients?.length) continue;
+    next = mapDish(next, start, x.key, x.dish.id, (d) => ({ ...d, recipeId: r.id }));
+    filled.push(x.dish.name);
+  }
+  return { state: next, filled: unique(filled) };
 }
 
 // 목록을 다시 계산해도 손으로 넣은 것과 이미 체크한 것은 남긴다.
@@ -548,10 +596,14 @@ export function applyDraft(state, start, draft, keys, { keepMine = true } = {}) 
     const kept = slot.dishes.filter((d) => keptDish(d, keepMine)).map((d) => {
       const same = found.dishes.find((x) => normName(x.name) === normName(d.name));
       if (!same || d.leftover) return d;
+      // 기본 재료표로 어림해 둔 재료는 AI 가 짠 재료로 바꾼다
+      const guessed = d.filled === 'table' && !d.cookedAt && same.ingredients?.length;
+      const { filled, ...rest } = d;
       return {
-        ...d,
+        ...(guessed ? rest : d),
         ...(!d.role && same.role ? { role: same.role } : {}),
         ...(!d.minutes && same.minutes ? { minutes: same.minutes } : {}),
+        ...(guessed ? { ingredients: same.ingredients, servings } : {}),
         ...(!d.ingredients?.length && same.ingredients?.length ? { ingredients: same.ingredients, servings: d.servings || servings } : {}),
         ...(!d.kcal && same.kcal ? { kcal: same.kcal } : {}),
       };

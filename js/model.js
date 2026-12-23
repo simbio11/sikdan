@@ -223,17 +223,24 @@ function parseQty(token) {
 // "계란 10개, 두부 1모, 대파 반 단" → [{name, qty, unit}]
 export function parseIngredientLine(text) {
   const unitRe = UNITS.map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
-  const numRe = '\\d+(?:\\.\\d+)?|\\d+\\/\\d+|반|한|두|세|네|다섯|여섯';
-  const re = new RegExp(`^(.*?)\\s*(${numRe})?\\s*(${unitRe})?$`);
+  const digits = '\\d+\\/\\d+|\\d+(?:\\.\\d+)?';
+  const words = '반|한|두|세|네|다섯|여섯';
+  // 이름 끝 글자를 수나 단위로 잘못 읽지 않게(간장, 만두) 한글 수와 단위는 띄어 썼거나 둘이 같이 있을 때만 본다
+  const forms = [
+    [new RegExp(`^(.*?)\\s*(${digits})\\s*(${unitRe})?$`), 2, 3],
+    [new RegExp(`^(.*?)\\s*(${words})\\s*(${unitRe})$`), 2, 3],
+    [new RegExp(`^(.*?)\\s+(${words})$`), 2, 0],
+    [new RegExp(`^(.*?)\\s+(${unitRe})$`), 0, 2],
+  ];
   return String(text)
     .split(/[,\n·;]+/)
     .map((s) => s.trim())
     .filter(Boolean)
     .map((part) => {
-      const m = part.match(re);
-      let name = (m && m[1] ? m[1] : part).trim();
-      let qty = m ? parseQty(m[2]) : null;
-      let unit = m && m[3] ? m[3] : '';
+      const [m, q, u] = forms.map(([re, qi, ui]) => [part.match(re), qi, ui]).find(([hit]) => hit) || [];
+      let name = (m && m[1] ? m[1] : m ? '' : part).trim();
+      let qty = m && q ? parseQty(m[q]) : null;
+      let unit = (m && u && m[u]) || '';
       if (!name) {
         name = part;
         qty = null;

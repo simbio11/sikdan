@@ -1,5 +1,6 @@
 import * as M from './model.js';
 import * as K from './kitchen.js';
+import { basicIngredients } from './basics.js'; // 흔한 메뉴의 기본 재료(AI 키가 없을 때)
 import * as AI from './ai.js';
 import * as D from './dashboard.js';
 import * as S from './sync.js';
@@ -24,6 +25,7 @@ const ui = {
   weekOffset: 0,
   checkup: null, // 식단 계획 진행 상태
   shopWeek: null,
+  filling: false, // 장보기에서 AI 로 재료를 채우는 중
 };
 
 const today = () => M.toISODate(new Date());
@@ -1229,7 +1231,8 @@ function openRecipe(start, key, dishId, opts = {}) {
     ${nutri?.kcal ? `<p class="small nutri">1인분 ${esc(N.formatNutrition(nutri))} <small class="muted">${nutri.source === 'ai' ? 'AI 대략치' : '재료로 어림한 값'}${nutri.unknown?.length ? `, ${esc(nutri.unknown.slice(0, 3).join(', '))} 빼고` : ''}</small></p>` : ''}
     ${cur.prepped ? `<p class="muted small">${M.formatMonthDay(cur.prepped)}에 미리 만들어 둔 반찬이에요.</p>` : ''}
     ${list.length ? `<h3>재료 ${need ? `<small class="muted">${need}개는 사야 해요</small>` : ''}</h3>
-    <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>`
+    <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>
+    ${!recipe && cur.filled === 'table' ? `<p class="muted small">흔한 방법으로 어림한 재료예요. ${web ? '웹에서 레시피를 찾으면' : '레시피를 만들면'} 그 레시피 재료로 바뀌어요.</p>` : ''}`
     : `<p class="muted">아직 재료를 몰라요. ${web ? '웹에서 레시피를 찾으면' : '레시피를 만들면'} 재료와 순서가 나와요.</p>`}
     ${recipeDetailHtml(recipe)}
     ${cur.cookedAt ? `<div class="rate"><span>${M.formatMonthDay(cur.cookedAt)}에 만들었어요. 어땠어요?</span>
@@ -1628,10 +1631,8 @@ function renderShop(s) {
   const has = s.shopping && s.shopping.week === week;
   const items = has ? s.shopping.items : [];
   const checked = items.filter((i) => i.checked).length;
-  const unknown = K.weekDishes(s, week)
-    .filter((x) => M.getSlot(M.getWeek(s, week), x.key).cook && !x.dish.cookedAt)
-    .filter((x) => !K.dishIngredients(s, x.dish, 1).length)
-    .map((x) => x.dish.name);
+  const unknown = [...new Set(K.dishesWithoutIngredients(s, week, today()).map((x) => x.dish.name))];
+  const guessed = K.guessedDishes(s, week);
   const groups = [...K.SECTIONS.map((g) => g.key), 'etc']
     .map((key) => ({ key, items: items.filter((i) => (i.section || 'etc') === key) }))
     .filter((g) => g.items.length);
@@ -1658,8 +1659,10 @@ function renderShop(s) {
     </div>
     <section class="card">
       <p class="small">${has ? `식단표에서 아직 안 만든 요리의 재료를 모으고, 냉장고에 있는 만큼 뺐어요. 식단을 바꿨으면 다시 계산해 주세요.` : '이 주 장보기 목록이 아직 없어요. 식단표에 메뉴를 넣고 계산해 보세요.'}</p>
-      ${unknown.length ? `<p class="muted small">재료를 몰라 빠진 메뉴: ${esc(unknown.join(', '))}. 레시피를 만들면 들어가요.</p>` : ''}
-      <div class="row"><button type="button" class="btn" id="shop-calc">식단표로 ${has ? '다시 ' : ''}계산</button>${items.length ? '<button type="button" class="btn ghost" id="shop-copy">목록 복사</button>' : ''}</div>
+      ${unknown.length ? `<div class="notice"><p>이름만 있는 메뉴 ${unknown.length}개는 재료를 몰라서 살 것에 빠져 있어요: <b>${esc(unknown.join(', '))}</b></p>
+        <div class="row"><button type="button" class="btn ${ui.filling ? 'busy' : ''}" id="shop-fill" ${ui.filling ? 'disabled' : ''}>${ui.filling ? 'AI가 재료를 찾는 중…' : `${icon('spark')}재료 한 번에 채우기`}</button><button type="button" class="btn ghost" id="shop-hand">직접 적기</button></div></div>` : ''}
+      ${guessed.length ? `<p class="muted small">흔한 방법으로 어림한 메뉴: ${esc(guessed.join(', '))}. 식단표에서 그 메뉴의 레시피를 찾은 뒤 다시 계산하면 레시피 재료로 바뀌어요.</p>` : ''}
+      <div class="row"><button type="button" class="btn ${unknown.length ? 'ghost' : ''}" id="shop-calc">식단표로 ${has ? '다시 ' : ''}계산</button>${items.length ? '<button type="button" class="btn ghost" id="shop-copy">목록 복사</button>' : ''}</div>
     </section>
     <div class="row add-line"><input id="shop-text" placeholder="더 살 것: 우유 1개, 키친타월"><button type="button" class="btn ghost" id="shop-add">${icon('plus')}더하기</button></div>
     ${groups.length ? groups.map((g) => `
@@ -1670,7 +1673,7 @@ function renderShop(s) {
             ${i.dishes?.length || i.have ? `<small class="muted sub">${esc([i.dishes?.length ? i.dishes.join(', ') : '', i.have ? `집에 ${i.have}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</span></label>
           <input class="price" inputmode="numeric" data-price="${i.id}" value="${i.price ? i.price.toLocaleString('ko-KR') : ''}" placeholder="${esc(lastPriceHint(s, i))}" aria-label="${esc(i.name)} 값(원)">
           <button type="button" class="icon-btn" data-del="${i.id}" aria-label="${esc(i.name)} 빼기">×</button></li>`).join('')}</ul>
-      </section>`).join('') : `<p class="empty">${has ? '살 것이 없어요. 냉장고에 다 있어요.' : ''}</p>`}
+      </section>`).join('') : `<p class="empty">${!has ? '' : unknown.length ? '재료를 채우면 살 것이 여기 나와요.' : '살 것이 없어요. 냉장고에 다 있어요.'}</p>`}
     ${checked ? `<div class="row center"><button type="button" class="btn" id="shop-stock">${icon('fridge')}체크한 ${checked}개 냉장고에 넣기</button></div>` : ''}
     ${money}`;
 }
@@ -1680,6 +1683,85 @@ function lastPriceHint(s, item) {
   return lp ? `지난번 ${Math.round(lp.price).toLocaleString('ko-KR')}` : '값(원)';
 }
 
+// 답이 너무 늦으면 기본 재료로 넘어간다
+const patientFetch = (url, init) => fetch(url, { ...init, ...(globalThis.AbortSignal?.timeout ? { signal: AbortSignal.timeout(60000) } : {}) });
+
+// 재료 없는 메뉴를 한 번에 채우고 살 것을 계산한다.
+// 같은 이름의 예전 레시피 → AI(키가 있으면 한 번만 물음) → 기본 재료표. 그래도 모르는 메뉴는 직접 적게 한다.
+async function fillShop(week) {
+  if (ui.filling) return;
+  const t = today();
+  const names = (st) => K.dishesWithoutIngredients(st, week, t);
+  const before = new Set(names(store.get()).map((x) => x.dish.name));
+  const rest = new Map();
+  for (const x of names(K.fillFromRecipes(store.get(), week, t).state)) {
+    const n = K.normName(x.dish.name);
+    if (!rest.has(n)) rest.set(n, { name: x.dish.name, servings: x.servings });
+  }
+  let fills = {};
+  let trouble = '';
+  if (rest.size && aiReady()) {
+    ui.filling = true;
+    render();
+    try {
+      fills = await AI.dishIngredientsAI(store.get(), [...rest.values()], t, patientFetch);
+    } catch (e) {
+      trouble = e instanceof AI.AIError ? e.message : 'AI 답을 받지 못했어요.';
+      console.warn(e);
+    }
+    ui.filling = false;
+  }
+  for (const [n, d] of rest) {
+    const list = fills[n] ? null : basicIngredients(d.name);
+    if (list) fills[n] = { ingredients: list, servings: 1, from: 'table' };
+  }
+  // AI 를 기다리는 동안 고친 것이 있을 수 있어 지금 기록에서 아직 비어 있는 메뉴에만 넣는다
+  store.update((st) => {
+    const a = K.fillFromRecipes(M.ensureWeek(st, week), week, t).state;
+    return K.refreshShopping(K.fillIngredients(a, week, fills, t).state, week, t);
+  });
+  const now = store.get();
+  const left = new Set(names(now).map((x) => x.dish.name));
+  const done = [...before].filter((n) => !left.has(n)).length;
+  const buy = now.shopping.items.filter((i) => !i.checked).length;
+  toast([trouble && `${trouble}${Object.keys(fills).length ? ' 대신 앱에 있는 기본 재료를 썼어요.' : ''}`, done ? `메뉴 ${done}개의 재료를 채웠어요. 살 것은 ${buy}개예요.` : '', left.size ? `${left.size}개는 재료를 몰라요.` : ''].filter(Boolean).join(' '), trouble ? 5000 : 3500);
+  if (left.size && currentView().key === 'shop' && shopWeekOf(now) === week && !$('#dialog')?.open) openFillByHand(week);
+}
+
+// 재료를 직접 적는 창(처음 보는 메뉴, 또는 우리 집 방식대로 적고 싶을 때)
+function openFillByHand(week) {
+  const list = [];
+  for (const x of K.dishesWithoutIngredients(store.get(), week, today())) {
+    if (!list.some((d) => K.normName(d.name) === K.normName(x.dish.name))) list.push({ name: x.dish.name, servings: x.servings });
+  }
+  if (!list.length) return;
+  openDialog(`
+    <h2>재료 직접 적기</h2>
+    <p class="muted small">쉼표로 나눠 적어요. 양을 몰라도 이름만 적으면 돼요. 비워 둔 메뉴는 그대로 둬요.</p>
+    ${list.map((d, i) => `<label>${esc(d.name)} <small class="muted">${d.servings}인분</small><input name="dish${i}" placeholder="예: 돼지고기 300g, 양파 1개" autocomplete="off"></label>`).join('')}
+    <div class="row end"><button value="cancel" class="btn ghost">닫기</button><button type="button" class="btn" data-act="save">넣고 계산하기</button></div>`, (form, close) => {
+    const save = () => {
+      const fills = {};
+      list.forEach((d, i) => {
+        const ingredients = M.parseIngredientLine(form.elements[`dish${i}`]?.value || '');
+        if (ingredients.length) fills[K.normName(d.name)] = { ingredients, servings: d.servings, from: 'mine' };
+      });
+      const n = Object.keys(fills).length;
+      if (!n) return toast('재료를 하나 이상 적어 주세요.');
+      store.update((st) => K.refreshShopping(K.fillIngredients(M.ensureWeek(st, week), week, fills, today()).state, week, today()));
+      close();
+      toast(`메뉴 ${n}개의 재료를 넣었어요. 살 것은 ${store.get().shopping.items.filter((x) => !x.checked).length}개예요.`, 3500);
+    };
+    form.querySelector('[data-act="save"]').onclick = save;
+    // 엔터를 누르면 적은 것이 날아가지 않고 저장되게(창의 첫 버튼이 '닫기'라서)
+    form.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || e.isComposing) return;
+      e.preventDefault();
+      save();
+    });
+  });
+}
+
 bind.shop = (s) => {
   const week = shopWeekOf(s);
   document.querySelectorAll('[data-week]').forEach((b) => { b.onclick = () => { ui.shopWeek = b.dataset.week; render(); }; });
@@ -1687,6 +1769,8 @@ bind.shop = (s) => {
     store.update((st) => K.refreshShopping(M.ensureWeek(st, week), week, today()));
     toast('장보기 목록을 새로 계산했어요.');
   };
+  $('#shop-fill')?.addEventListener('click', () => fillShop(week));
+  $('#shop-hand')?.addEventListener('click', () => openFillByHand(week));
   $('#shop-copy')?.addEventListener('click', async () => {
     const st = store.get();
     const text = [...K.SECTIONS.map((g) => g.key), 'etc'].map((key) => {
@@ -2166,7 +2250,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.8.2 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.9.0 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {
@@ -2673,6 +2757,6 @@ function run() {
 }
 
 // 화면 시험(test/ui-smoke)에서 창을 바로 열어 보려고 둔다.
-globalThis.__sikdan = { openRecipe, openCookMode, openBatch, openHeliosIn, openPhotoAdd, openSavedRecipe, planner };
+globalThis.__sikdan = { fillShop, openFillByHand, store, openRecipe, openCookMode, openBatch, openHeliosIn, openPhotoAdd, openSavedRecipe, planner };
 
 start();

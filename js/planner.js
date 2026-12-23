@@ -33,7 +33,7 @@ export function draftDishes(state, start, draft, keys = []) {
       const n = K.normName(d.name);
       if (!n || seen.has(n) || d.recipeId || d.cookedAt || !K.isUserDish(d)) continue;
       seen.add(n);
-      out.push({ key: n, dish: { name: d.name, ...(d.role ? { role: d.role } : {}), ...(d.minutes ? { minutes: d.minutes } : {}), ...(d.ingredients ? { ingredients: d.ingredients } : {}), ...(d.memoId ? { memoId: d.memoId } : {}), id: `plan-${out.length}` }, servings: K.slotServings(state, slot) });
+      out.push({ key: n, dish: { name: d.name, ...(d.role ? { role: d.role } : {}), ...(d.minutes ? { minutes: d.minutes } : {}), ...(d.ingredients && d.filled !== 'table' ? { ingredients: d.ingredients } : {}), ...(d.memoId ? { memoId: d.memoId } : {}), id: `plan-${out.length}` }, servings: K.slotServings(state, slot) });
     }
   }
   return out;
