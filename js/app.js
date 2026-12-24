@@ -796,7 +796,7 @@ function openBatch(where) {
     const unknown = picks.filter((g) => !g.known).map((g) => g.name);
     openDialog(`
       <h2>몰아 만들기</h2>
-      <p class="muted small">며칠 먹을 것을 한 번에 만들어요. ${scope.from > t ? dayText(scope.from) : '오늘'}에 만든다고 보고, 냉장으로 되는 날만 먼저 골라 뒀어요. 더 뒤에 먹을 날도 누르면 얼려 둘 몫으로 들어가요.</p>
+      <p class="muted small">며칠 먹을 것을 한 번에 만들어요. ${scope.from > t ? `${dayText(scope.from)}에` : '오늘'} 만든다고 보고, 냉장으로 되는 날만 먼저 골라 뒀어요. 더 뒤에 먹을 날도 누르면 얼려 둘 몫으로 들어가요.</p>
       ${periodInputs('batch', scope)}
       ${list.length ? `<ul class="preview batch">${list.map((g) => {
         const on = g.uses.filter((u) => chosen.has(useId(u))).length;
@@ -2358,7 +2358,7 @@ function renderSettings(s) {
       <div class="row"><button type="button" class="btn ghost" id="notify-test">${icon('bell')}알림 시험</button></div>
 
       <h2>헬리오스에서 가져오기</h2>
-      <p class="muted small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣어요. ${heliosLinked() ? `연결돼 있어요. 마지막으로 읽은 때 ${fmtTime(heliosMeta().readAt)}` : NATIVE.has('pick') ? '파일을 한 번 고르면 앱을 열 때마다 알아서 맞춰요.' : '웹에서는 가져올 때마다 파일을 골라요.'}</p>
+      <p class="muted small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣고, 먹었다고 적은 메뉴는 만든 것으로 표시해요. ${heliosLinked() ? `연결돼 있어요. 마지막으로 읽은 때 ${fmtTime(heliosMeta().readAt)}` : NATIVE.has('pick') ? '파일을 한 번 고르면 앱을 열 때마다 알아서 맞춰요.' : '웹에서는 가져올 때마다 파일을 골라요.'}</p>
       ${heliosMeta().error ? `<p class="notice warn">${esc(heliosMeta().error)}</p>` : ''}
       <div class="row"><button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button></div>
 
@@ -2387,7 +2387,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.10.0 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.10.1 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {

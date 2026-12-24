@@ -84,6 +84,9 @@ test('몰아 만들기: 기간 안의 같은 요리를 묶고, 냉장으로 되�
   assert.deepEqual([at(WEEK, 'tue-lunch').prepped, at(WEEK, 'tue-lunch').frozen], [TODAY, false]);
   assert.deepEqual([at(next, 'tue-lunch').cookedAt, at(next, 'tue-lunch').frozen], [TODAY, true]);
   assert.equal(at(WEEK, 'thu-lunch').cookedAt, undefined);
+  // 완료를 취소하면 '미리 만듦'·'얼려 둔 음식' 표시도 사라진다
+  const undone = M.getSlot(M.getWeek(K.uncookDish(r.state, next, 'tue-lunch', 'far'), next), 'tue-lunch').dishes[0];
+  assert.deepEqual([undone.cookedAt, undone.prepped, undone.frozen, undone.undone], [undefined, undefined, undefined, true]);
   // 이미 만든 것은 다음 후보와 살 것에서 빠진다
   assert.deepEqual(E.batchCandidates(r.state, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY).find((x) => x.name === '두부조림 밥').uses.length, 1);
   assert.deepEqual(K.weekNeeds(r.state, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY).map((n) => n.date), ['2026-12-17', '2026-12-17']);

@@ -448,7 +448,7 @@ export function cookDish(state, start, key, dishId, today, servings, { record = 
 export function uncookDish(state, start, key, dishId) {
   const took = findDish(state, start, key, dishId)?.took || [];
   const next = mapDish(state, start, key, dishId, (d) => {
-    const { cookedAt, record, took: _, ...rest } = d;
+    const { cookedAt, prepped, frozen, record, took: _, ...rest } = d;
     return { ...rest, undone: true };
   });
   return took.length ? { ...next, ingredients: putBack(next.ingredients, took) } : next;
