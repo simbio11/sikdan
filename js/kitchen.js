@@ -1,6 +1,9 @@
 // 부엌 계산 모음(순수 함수): 단위 환산, 재료 이름 맞추기, 장보기 양, 요리 완료 차감,
 // 메뉴 평가 이력, AI 식단 초안 넣기. 숫자 계산은 AI 대신 여기서 한다.
 import * as M from './model.js';
+import { dishCore, ingredientName, normName, sameIngredient } from './names.js';
+
+export { dishCore, dishUses, normName, sameIngredient } from './names.js';
 
 // ---------- 단위 ----------
 
@@ -47,29 +50,10 @@ export function roundBuy(qty, unit) {
 
 // ---------- 재료 이름 ----------
 
-const ALIASES = { 달걀: '계란', 쇠고기: '소고기', 돈육: '돼지고기', 다진마늘: '다진마늘', 마늘다진것: '다진마늘' };
 const ALWAYS_HAVE = ['물'];
 
-export function normName(name) {
-  const n = String(name || '')
-    .replace(/\([^)]*\)/g, '')
-    .replace(/\s+/g, '')
-    .trim();
-  return ALIASES[n] || n;
-}
-
-// 이름이 같거나, 두 글자 넘는 한쪽이 다른 쪽에 들어 있으면 같은 재료로 본다.
-export function sameIngredient(a, b) {
-  const x = normName(a);
-  const y = normName(b);
-  if (!x || !y) return false;
-  if (x === y) return true;
-  if (x.length < 2 || y.length < 2) return false;
-  return x.includes(y) || y.includes(x);
-}
-
 export function isStaple(name, staples = []) {
-  return [...ALWAYS_HAVE, ...staples].some((s) => normName(s) === normName(name));
+  return [...ALWAYS_HAVE, ...staples].some((s) => ingredientName(s) === ingredientName(name));
 }
 
 // ---------- 장보기 구역 ----------
@@ -138,45 +122,87 @@ export function dishIngredients(state, dish, servings) {
 
 // ---------- 장보기 ----------
 
-// 한 주에서 아직 안 만든 요리에 드는 재료를 모은다.
-export function weekNeeds(state, start) {
-  const week = M.getWeek(state, start);
+// 장보기·몰아 만들기가 보는 기간 { from, to }(둘 다 들어감). 월요일 날짜 하나를 주면 그 한 주로 본다.
+export const weekScope = (start) => ({ from: start, to: M.addDays(start, 6) });
+export const toScope = (x) => (typeof x === 'string' ? weekScope(x) : { from: x.from, to: x.to });
+export const sameScope = (a, b) => Boolean(a && b && a.from === b.from && a.to === b.to);
+export const isWeekScope = (s) => sameScope(s, weekScope(M.weekStart(s.from)));
+
+// 저장된 장보기 목록의 기간. 예전 목록에는 week 만 있다.
+export function shoppingScope(shopping) {
+  if (!shopping?.week) return null;
+  return shopping.from && shopping.to ? { from: shopping.from, to: shopping.to } : weekScope(shopping.week);
+}
+
+// 기간 안 요리 칸의 요리를 날짜·끼니 순으로. today 를 주면 지난 날은 뺀다.
+export function scopeDishes(state, where, today = '') {
+  const { from, to } = toScope(where);
+  const out = [];
+  for (let start = M.weekStart(from); start <= to; start = M.addDays(start, 7)) {
+    const week = M.getWeek(state, start);
+    for (const x of weekDishes(state, start)) {
+      const date = M.addDays(start, M.DAYS.indexOf(x.day));
+      const slot = M.getSlot(week, x.key);
+      if (!slot.cook || date < from || date > to || (today && date < today)) continue;
+      out.push({ ...x, start, date, servings: slotServings(state, slot) });
+    }
+  }
+  return out;
+}
+
+// 아직 안 만든 요리에 드는 재료를 모은다. 오늘보다 앞선 날은 빼야 이미 지나간 끼니의 재료를 다시 사지 않는다.
+export function weekNeeds(state, where, today = '') {
   const needs = [];
-  for (const [key, slot] of Object.entries(week.slots)) {
-    if (!slot.cook) continue;
-    const servings = slotServings(state, slot);
-    for (const dish of slot.dishes || []) {
-      if (dish.cookedAt) continue;
-      for (const ing of dishIngredients(state, dish, servings)) {
-        if (!ing.name) continue;
-        needs.push({ ...ing, dish: dish.name, slot: key });
-      }
+  for (const { dish, key, date, servings } of scopeDishes(state, where, today)) {
+    if (dish.cookedAt) continue;
+    for (const ing of dishIngredients(state, dish, servings)) {
+      if (ing.name) needs.push({ ...ing, dish: dish.name, slot: key, date });
     }
   }
   return needs;
 }
 
-// 같은 재료·같은 종류 단위끼리 합친다.
+// 같은 재료·같은 종류 단위끼리 합친다. days 는 날마다 드는 양(기본 단위).
 export function sumNeeds(needs) {
   const groups = [];
   for (const n of needs) {
     const kind = unitKind(n.unit);
     let g = groups.find((x) => sameIngredient(x.name, n.name) && (x.kind === kind || x.qty == null || n.qty == null));
     if (!g) {
-      g = { name: n.name, unit: n.unit, kind, qty: null, base: 0, unknown: false, dishes: [] };
+      g = { name: n.name, unit: n.unit, kind, qty: null, base: 0, unknown: false, dishes: [], days: [] };
       groups.push(g);
     }
-    if (n.qty == null) g.unknown = true;
-    else if (g.kind === kind) g.base += toBase(n.qty, n.unit);
+    const same = n.qty != null && g.kind === kind;
+    if (same) g.base += toBase(n.qty, n.unit);
     else g.unknown = true;
     if (!g.dishes.includes(n.dish)) g.dishes.push(n.dish);
+    if (n.date) g.days.push({ date: n.date, base: same ? toBase(n.qty, n.unit) : 0 });
   }
   return groups.map((g) => ({
     name: g.name,
     unit: g.unit,
     qty: g.base > 0 ? fromBase(g.base, g.unit) : null,
     dishes: g.dishes,
+    days: g.days,
   }));
+}
+
+// 산 날(오늘, 기간이 더 뒤에 시작하면 그 첫날)부터 쓸 날까지 못 가는 재료: { date: 그 첫 날, qty, unit, days: 보관 어림, freeze }. 고기·생선은 얼리고, 나머지는 나중에 산다.
+export function tooEarly(need, buyDay) {
+  const section = sectionOf(need.name);
+  const shelf = M.guessShelf(need.name);
+  if (!shelf || shelf.days > 10 || shelf.location !== 'fridge' || !['meat', 'veg', 'tofu', 'dairy'].includes(section) || need.name.includes('버터')) return null;
+  const until = M.addDays(buyDay, shelf.days);
+  const late = (need.days || []).filter((d) => d.date > until);
+  if (!late.length) return null;
+  const base = late.reduce((n, d) => n + d.base, 0);
+  return {
+    date: late.map((d) => d.date).sort()[0],
+    qty: base > 0 ? roundBuy(fromBase(base, need.unit), need.unit) : null,
+    unit: base > 0 ? need.unit : '',
+    days: shelf.days,
+    freeze: section === 'meat',
+  };
 }
 
 function haveFor(state, name, unit, today) {
@@ -198,9 +224,10 @@ function haveFor(state, name, unit, today) {
 }
 
 // 장보기 목록: 필요한 양 - 집에 있는 양. 상비 양념, 양을 모르는 재고는 있다고 본다.
-export function computeShopping(state, start, today) {
+export function computeShopping(state, where, today) {
+  const scope = toScope(where);
   const items = [];
-  for (const need of sumNeeds(weekNeeds(state, start))) {
+  for (const need of sumNeeds(weekNeeds(state, scope, today))) {
     if (isStaple(need.name, state.settings.staples)) continue;
     const have = haveFor(state, need.name, need.unit, today);
     if (have.any && (have.unknown || need.qty == null)) continue;
@@ -210,6 +237,7 @@ export function computeShopping(state, start, today) {
       if (left <= 1e-9) continue;
       qty = roundBuy(fromBase(left, need.unit), need.unit);
     }
+    const early = isWeekScope(scope) ? null : tooEarly(need, scope.from > today ? scope.from : today);
     items.push({
       id: M.uid('buy'),
       name: need.name,
@@ -219,6 +247,7 @@ export function computeShopping(state, start, today) {
       checked: false,
       dishes: need.dishes,
       have: have.any ? have.note : '',
+      ...(early ? { early } : {}),
     });
   }
   return items;
@@ -226,61 +255,72 @@ export function computeShopping(state, start, today) {
 
 // ---------- 재료 채우기 ----------
 
-// 재료를 몰라 장보기에 못 들어가는 메뉴(오늘부터, 아직 안 만든 것): [{ key, day, meal, dish, servings }]
-export function dishesWithoutIngredients(state, start, today = '') {
-  const week = M.getWeek(state, start);
-  return weekDishes(state, start)
-    .filter((x) => M.getSlot(week, x.key).cook && !x.dish.cookedAt && !x.dish.leftover)
-    .filter((x) => !today || M.addDays(start, M.DAYS.indexOf(x.day)) >= today)
-    .filter((x) => !dishIngredients(state, x.dish, 1).length)
-    .map((x) => ({ ...x, servings: slotServings(state, M.getSlot(week, x.key)) }));
+// 재료를 몰라 장보기에 못 들어가는 메뉴(오늘부터, 아직 안 만든 것): [{ start, key, date, day, meal, dish, servings }]
+export function dishesWithoutIngredients(state, where, today = '') {
+  return scopeDishes(state, where, today)
+    .filter((x) => !x.dish.cookedAt && !x.dish.leftover && !dishIngredients(state, x.dish, 1).length);
 }
 
 // 어림으로 채운 재료(기본 재료표)를 쓰는 메뉴 이름
-export function guessedDishes(state, start) {
-  const week = M.getWeek(state, start);
-  return unique(weekDishes(state, start)
-    .filter((x) => M.getSlot(week, x.key).cook && !x.dish.cookedAt && x.dish.filled === 'table' && !state.recipes?.[x.dish.recipeId]?.ingredients?.length)
+export function guessedDishes(state, where, today = '') {
+  return unique(scopeDishes(state, where, today)
+    .filter((x) => !x.dish.cookedAt && x.dish.filled === 'table' && !state.recipes?.[x.dish.recipeId]?.ingredients?.length)
     .map((x) => x.dish.name));
 }
 
 // 이름별 재료를 재료 없는 메뉴에만 넣는다. 이미 재료나 레시피가 있으면 그대로 둔다.
 // fills: { 정리한 이름: { ingredients, servings, from: 'ai' | 'table' | 'mine' } }
-export function fillIngredients(state, start, fills, today = '') {
+export function fillIngredients(state, where, fills, today = '') {
   let next = state;
   const filled = [];
-  for (const x of dishesWithoutIngredients(state, start, today)) {
+  for (const x of dishesWithoutIngredients(state, where, today)) {
     const f = fills[normName(x.dish.name)];
     if (!f?.ingredients?.length) continue;
     const ingredients = scaleList(f.ingredients, x.servings / (f.servings || x.servings));
-    next = mapDish(next, start, x.key, x.dish.id, (d) => ({ ...d, ingredients, servings: x.servings, filled: f.from }));
+    next = mapDish(next, x.start, x.key, x.dish.id, (d) => ({ ...d, ingredients, servings: x.servings, filled: f.from }));
     filled.push(x.dish.name);
   }
   return { state: next, filled: unique(filled) };
 }
 
 // 같은 이름의 예전 레시피가 있는 메뉴에는 그 레시피를 잇는다.
-export function fillFromRecipes(state, start, today = '') {
+export function fillFromRecipes(state, where, today = '') {
   let next = state;
   const filled = [];
-  for (const x of dishesWithoutIngredients(state, start, today)) {
+  for (const x of dishesWithoutIngredients(state, where, today)) {
     const r = !x.dish.recipeId && findRecipeByName(next, x.dish.name);
     if (!r?.ingredients?.length) continue;
-    next = mapDish(next, start, x.key, x.dish.id, (d) => ({ ...d, recipeId: r.id }));
+    next = mapDish(next, x.start, x.key, x.dish.id, (d) => ({ ...d, recipeId: r.id }));
     filled.push(x.dish.name);
   }
   return { state: next, filled: unique(filled) };
 }
 
-// 목록을 다시 계산해도 손으로 넣은 것과 이미 체크한 것은 남긴다.
-export function refreshShopping(state, start, today) {
-  const prev = state.shopping && state.shopping.week === start ? state.shopping.items : [];
-  const fresh = computeShopping(state, start, today).map((item) => {
+// 다른 주·기간으로 바꿔 계산해도 이어 가는 것: 손으로 더한 것과 이미 체크한 것(장바구니에 담은 것)
+export const keptItems = (shopping) => (shopping?.items || []).filter((i) => i.manual || i.checked);
+
+// 새 목록의 기간. 한 주면 예전처럼 week 만 적는다.
+const scopeFields = (scope) => (isWeekScope(scope) ? { week: scope.from } : { week: M.weekStart(scope.from), ...scope });
+
+// 목록을 다시 계산한다. 손으로 더한 것, 체크한 것, 적어 둔 값은 남긴다. 체크한 것보다 더 많이 사야 하게 되면 체크를 푼다.
+export function refreshShopping(state, where, today) {
+  const scope = toScope(where);
+  const prev = state.shopping?.items || [];
+  const fresh = computeShopping(state, scope, today).map((item) => {
     const old = prev.find((p) => !p.manual && normName(p.name) === normName(item.name));
-    return old ? { ...item, id: old.id, checked: old.checked } : item;
+    if (!old) return item;
+    const enough = item.qty == null || (old.qty != null && sameKind(old.unit, item.unit) && toBase(old.qty, old.unit) + 1e-9 >= toBase(item.qty, item.unit));
+    return { ...item, id: old.id, checked: old.checked && enough, ...(old.price ? { price: old.price } : {}) };
   });
-  const manual = prev.filter((p) => p.manual);
-  return { ...state, shopping: { week: start, items: [...fresh, ...manual], updatedAt: new Date().toISOString() } };
+  const kept = keptItems(state.shopping).filter((p) => !fresh.some((f) => f.id === p.id));
+  return { ...state, shopping: { ...scopeFields(scope), items: [...fresh, ...kept], updatedAt: new Date().toISOString() } };
+}
+
+// 보고 있는 기간의 목록으로 바꾼다(손으로 더할 때). 이미 그 기간이면 그대로.
+export function switchShopping(state, where) {
+  const scope = toScope(where);
+  if (sameScope(shoppingScope(state.shopping), scope)) return state;
+  return { ...state, shopping: { ...scopeFields(scope), items: keptItems(state.shopping) } };
 }
 
 export function addShoppingItem(state, text, start) {
@@ -315,14 +355,16 @@ export function stockChecked(state, today) {
 // ---------- 요리 완료 ----------
 
 // 재고에서 요리 재료를 뺀다. 기한 가까운 것부터, 냉동은 마지막.
-export function deductIngredients(state, needs, today) {
+// boughtBy 를 주면 그날까지 산 것에서만 뺀다(지난 끼니를 나중에 적을 때). took 은 뺀 것을 되돌릴 때 쓴다.
+export function deductIngredients(state, needs, today, { boughtBy = '' } = {}) {
   let list = [...state.ingredients];
+  const took = [];
   const used = [];
   const missing = [];
   const unknown = [];
   for (const need of needs) {
     if (isStaple(need.name, state.settings.staples)) continue;
-    const candidates = M.sortByExpiry(list.filter((i) => sameIngredient(i.name, need.name)), today)
+    const candidates = M.sortByExpiry(list.filter((i) => sameIngredient(i.name, need.name) && !(boughtBy && i.boughtAt > boughtBy)), today)
       .sort((a, b) => (a.location === 'freezer') - (b.location === 'freezer'));
     if (!candidates.length) {
       missing.push(need.name);
@@ -333,7 +375,7 @@ export function deductIngredients(state, needs, today) {
       continue;
     }
     let left = toBase(need.qty, need.unit);
-    let took = false;
+    let found = false;
     for (const c of candidates) {
       if (left <= 1e-9) break;
       if (c.qty == null || !sameKind(c.unit, need.unit)) {
@@ -344,14 +386,26 @@ export function deductIngredients(state, needs, today) {
       const have = toBase(c.qty, c.unit);
       const take = Math.min(have, left);
       left -= take;
-      took = true;
+      found = true;
+      took.push({ item: c, qty: Math.round(fromBase(take, c.unit) * 1000) / 1000 });
       const rest = Math.round(fromBase(have - take, c.unit) * 1000) / 1000;
       list = rest <= 1e-6 ? list.filter((x) => x.id !== c.id) : list.map((x) => (x.id === c.id ? { ...x, qty: rest } : x));
     }
-    if (took) used.push(need.name);
+    if (found) used.push(need.name);
     if (left > 1e-6) missing.push(need.name);
   }
-  return { state: { ...state, ingredients: list }, used: unique(used), missing: unique(missing), unknown: unique(unknown) };
+  return { state: { ...state, ingredients: list }, used: unique(used), missing: unique(missing), unknown: unique(unknown), took };
+}
+
+// 뺀 재고를 되돌린다. 그 재료가 아직 있으면 양을 더하고, 다 써서 없어졌으면 다시 넣는다.
+function putBack(ingredients, took) {
+  let list = ingredients;
+  for (const { item, qty } of took) {
+    const now = list.find((i) => i.id === item.id);
+    if (!now) list = [...list, { ...item, qty }];
+    else if (now.qty != null && now.unit === item.unit) list = list.map((i) => (i === now ? { ...i, qty: Math.round((i.qty + qty) * 1000) / 1000 } : i));
+  }
+  return list;
 }
 
 function unique(a) {
@@ -377,23 +431,27 @@ export function findDish(state, start, key, dishId) {
   return M.getSlot(M.getWeek(state, start), key).dishes.find((d) => d.id === dishId) || null;
 }
 
-export function cookDish(state, start, key, dishId, today, servings) {
+// record: 헬리오스에 먹었다고 적은 기록으로 표시할 때 그 글. 그때는 그날까지 산 재료에서만 빼고, 취소하면 되돌릴 수 있게 뺀 것을 적어 둔다.
+export function cookDish(state, start, key, dishId, today, servings, { record = '' } = {}) {
   const dish = findDish(state, start, key, dishId);
   if (!dish) return { state, used: [], missing: [], unknown: [] };
   const slot = M.getSlot(M.getWeek(state, start), key);
   const n = servings || slotServings(state, slot);
-  const result = deductIngredients(state, dishIngredients(state, dish, n), today);
-  let next = mapDish(result.state, start, key, dishId, (d) => ({ ...d, cookedAt: today }));
+  const { took, ...result } = deductIngredients(state, dishIngredients(state, dish, n), today, { boughtBy: record ? today : '' });
+  let next = mapDish(result.state, start, key, dishId, ({ undone, ...d }) => ({ ...d, cookedAt: today, ...(record ? { record, took } : {}) }));
   next = keepCookedRecipe(next, dish.recipeId, today);
   if (dish.memoId) next = { ...next, memos: next.memos.map((m) => (m.id === dish.memoId ? { ...m, status: 'eaten' } : m)) };
   return { ...result, state: next };
 }
 
+// 완료를 푼다. 헬리오스 기록으로 표시한 것은 뺐던 재고도 되돌린다. undone 이 있으면 기록을 다시 읽어도 저절로 표시하지 않는다.
 export function uncookDish(state, start, key, dishId) {
-  return mapDish(state, start, key, dishId, (d) => {
-    const { cookedAt, ...rest } = d;
-    return rest;
+  const took = findDish(state, start, key, dishId)?.took || [];
+  const next = mapDish(state, start, key, dishId, (d) => {
+    const { cookedAt, record, took: _, ...rest } = d;
+    return { ...rest, undone: true };
   });
+  return took.length ? { ...next, ingredients: putBack(next.ingredients, took) } : next;
 }
 
 export function rateDish(state, start, key, dishId, rating) {
@@ -431,7 +489,7 @@ export function findRecipeByName(state, name) {
 export function keepCookedRecipe(state, recipeId, today) {
   const r = recipeId && state.recipes?.[recipeId];
   if (!r) return state;
-  return { ...state, recipes: { ...state.recipes, [recipeId]: { ...r, saved: true, cookedCount: (r.cookedCount || 0) + 1, lastCookedAt: today } } };
+  return { ...state, recipes: { ...state.recipes, [recipeId]: { ...r, saved: true, cookedCount: (r.cookedCount || 0) + 1, lastCookedAt: r.lastCookedAt > today ? r.lastCookedAt : today } } };
 }
 
 export function setRecipeSaved(state, recipeId, saved) {

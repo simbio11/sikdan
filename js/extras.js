@@ -1,4 +1,4 @@
-// 4단계 기능의 계산(순수 함수): 남은 음식, 주말 반찬 몰아 만들기, 장보기 가격·예산,
+// 4단계 기능의 계산(순수 함수): 남은 음식, 몰아 만들기, 장보기 가격·예산,
 // 요리 모드 타이머. 화면은 app.js 가 그린다.
 import * as M from './model.js';
 import * as K from './kitchen.js';
@@ -96,67 +96,71 @@ export function eatLeftoverDish(state, dish) {
   return removeLeftover(state, dish.leftoverId);
 }
 
-// ---------- 주말 반찬 몰아 만들기 ----------
+// ---------- 몰아 만들기 ----------
 
-const WEEKDAYS = ['mon', 'tue', 'wed', 'thu', 'fri'];
+// 만들어 두고 먹을 날 수(냉장). 먹다 남은 음식(leftoverDays)과 달리 만들자마자 나눠 담아 식힌 것이라 하루 더 본다.
+export function fridgeDays(role) {
+  return role === 'side' ? 4 : 3;
+}
 
-// 이 주 평일 칸에서 아직 안 만든 요리를 이름별로 묶는다. 반찬(side)을 먼저 고르게 표시한다.
-export function batchCandidates(state, start, today) {
-  const week = M.getWeek(state, start);
+const keepsUntil = (date, role, cookDay) => date <= M.addDays(cookDay, fridgeDays(role));
+
+// 얼렸다 녹이면 식감이 많이 달라지는 재료
+const POOR_FROZEN = ['두부', '순두부', '감자'];
+
+// 기간 안에서 아직 안 만든 요리를 같은 요리끼리 묶는다('마파두부'와 '마파두부 밥'은 한 묶음).
+// uses 는 먹을 날마다 하나: fridge 는 만드는 날(오늘, 기간이 더 뒤에 시작하면 그 첫날)부터 냉장으로 그날까지 되는지.
+// suggested 는 먼저 골라 둘 묶음.
+export function batchCandidates(state, where, today) {
+  const { from } = K.toScope(where);
+  const cookDay = from > today ? from : today;
   const groups = new Map();
-  for (const d of M.weekDates(start)) {
-    if (!WEEKDAYS.includes(d.key) || d.date < today) continue;
-    for (const m of M.MEALS) {
-      const key = M.slotKey(d.key, m.key);
-      const slot = M.getSlot(week, key);
-      if (!slot.cook) continue;
-      const servings = K.slotServings(state, slot);
-      for (const dish of slot.dishes) {
-        if (dish.cookedAt || dish.leftover) continue;
-        const g = K.normName(dish.name);
-        if (!groups.has(g)) groups.set(g, { id: g, name: dish.name, role: dish.role || '', servings: 0, uses: [], known: false });
-        const item = groups.get(g);
-        item.servings += servings;
-        item.uses.push({ key, dishId: dish.id, date: d.date, servings });
-        if (K.dishIngredients(state, dish, servings).length) item.known = true;
-      }
-    }
+  for (const { start, key, date, meal, dish, servings } of K.scopeDishes(state, where, today)) {
+    if (dish.cookedAt || dish.leftover) continue;
+    const id = K.dishCore(dish.name);
+    if (!groups.has(id)) groups.set(id, { id, name: dish.name, role: dish.role || '', servings: 0, uses: [], known: false, softens: [] });
+    const g = groups.get(id);
+    if (dish.name.length < g.name.length) g.name = dish.name;
+    g.servings += servings;
+    g.role ||= dish.role || '';
+    g.uses.push({ start, key, dishId: dish.id, date, meal: meal.key, servings, fridge: keepsUntil(date, dish.role, cookDay) });
+    const list = K.dishIngredients(state, dish, servings);
+    if (list.length) g.known = true;
+    for (const w of POOR_FROZEN) if (!g.softens.includes(w) && (list.some((i) => K.normName(i.name) === w) || K.dishUses(dish.name, w))) g.softens.push(w);
   }
   return [...groups.values()].map((g) => ({ ...g, suggested: g.role === 'side' || g.uses.length > 1 }));
 }
 
+// 두 번 넘게 나오는 요리(장보기 화면에서 한 번에 만들기를 권할 때)
+export const repeatedDishes = (state, where, today) => batchCandidates(state, where, today).filter((g) => g.uses.length > 1);
+
 // 고른 묶음을 한꺼번에 만들 때 필요한 재료(합계)
-export function batchIngredients(state, start, picks) {
-  const week = M.getWeek(state, start);
+export function batchIngredients(state, picks) {
   const needs = [];
-  for (const p of picks) {
-    for (const u of p.uses) {
-      const slot = M.getSlot(week, u.key);
-      const dish = slot.dishes.find((d) => d.id === u.dishId);
-      if (!dish) continue;
-      for (const ing of K.dishIngredients(state, dish, u.servings)) needs.push({ ...ing, dish: dish.name, slot: u.key });
-    }
+  for (const u of picks.flatMap((p) => p.uses)) {
+    const dish = K.findDish(state, u.start, u.key, u.dishId);
+    if (!dish) continue;
+    for (const ing of K.dishIngredients(state, dish, u.servings)) needs.push({ ...ing, dish: dish.name, slot: u.key });
   }
   return K.sumNeeds(needs).filter((n) => !K.isStaple(n.name, state.settings.staples));
 }
 
-// 한꺼번에 만들었으면 재고를 빼고 각 칸에 "미리 만듦"으로 표시한다.
-export function cookBatch(state, start, picks, today) {
+// 한꺼번에 만들었으면 재고를 빼고 각 칸에 "미리 만듦"으로 표시한다. 냉장으로 못 버티는 날 것은 얼린 것으로 적는다.
+export function cookBatch(state, picks, today) {
   let next = state;
   const used = new Set();
   const missing = new Set();
   const unknown = new Set();
   let count = 0;
-  for (const p of picks) {
-    for (const u of p.uses) {
-      const r = K.cookDish(next, start, u.key, u.dishId, today, u.servings);
-      next = r.state;
-      r.used.forEach((x) => used.add(x));
-      r.missing.forEach((x) => missing.add(x));
-      r.unknown.forEach((x) => unknown.add(x));
-      next = markDish(next, start, u.key, u.dishId, { prepped: today });
-      count++;
-    }
+  for (const u of picks.flatMap((p) => p.uses)) {
+    const dish = K.findDish(next, u.start, u.key, u.dishId);
+    if (!dish) continue;
+    const r = K.cookDish(next, u.start, u.key, u.dishId, today, u.servings);
+    r.used.forEach((x) => used.add(x));
+    r.missing.forEach((x) => missing.add(x));
+    r.unknown.forEach((x) => unknown.add(x));
+    next = markDish(r.state, u.start, u.key, u.dishId, { prepped: today, frozen: !keepsUntil(u.date, dish.role, today) });
+    count++;
   }
   return { state: next, count, used: [...used], missing: [...missing], unknown: [...unknown] };
 }

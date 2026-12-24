@@ -50,32 +50,43 @@ test('남은 음식: 반찬은 4일, 메인은 2일 두고, 다음 요리 칸에
   assert.equal(s.leftovers[0].name, '멸치볶음');
 });
 
-test('주말 반찬 몰아 만들기: 평일 요리를 이름별로 묶고, 한꺼번에 만들면 재고를 뺀다', () => {
+test('몰아 만들기: 기간 안의 같은 요리를 묶고, 냉장으로 되는 날과 얼릴 날을 가리고, 한꺼번에 만들면 재고를 뺀다', () => {
   let s = base();
-  const side = { name: '멸치볶음', role: 'side', servings: 2, ingredients: [{ name: '멸치', qty: 50, unit: 'g' }] };
-  s = put(s, 'mon-dinner', [{ name: '김치찌개', role: 'soup', servings: 2, ingredients: [{ name: '김치', qty: 300, unit: 'g' }] }, side]);
-  s = put(s, 'wed-dinner', [{ ...side }]);
-  s = put(s, 'sat-dinner', [{ ...side }]); // 주말 칸은 빼고 본다
-  s = { ...s, ingredients: [M.makeIngredient({ name: '멸치', qty: 200, unit: 'g' }, TODAY)] };
+  const tofu = (name) => ({ name, servings: 2, ingredients: [{ name: '두부', qty: 1, unit: '모' }, ...(name.endsWith(' 밥') ? [{ name: '쌀', qty: 180, unit: 'g' }] : [])] });
+  s = put(s, 'tue-lunch', [tofu('두부조림')]);
+  s = put(s, 'thu-lunch', [tofu('두부조림 밥')]);
+  s = put(s, 'sat-lunch', [tofu('두부조림 밥')]);
+  s = put(s, 'wed-dinner', [{ name: '김치찌개', role: 'soup' }, { name: '멸치볶음', role: 'side' }]);
+  const next = M.addDays(WEEK, 7);
+  s = M.setSlot(M.ensureWeek(s, next), next, 'tue-lunch', { cook: true, dishes: [{ id: 'far', ...tofu('두부조림 밥') }] });
+  s = { ...s, ingredients: [M.makeIngredient({ name: '두부', qty: 5, unit: '모' }, TODAY), M.makeIngredient({ name: '순두부', qty: 1, unit: '봉' }, TODAY)] };
 
-  const list = E.batchCandidates(s, WEEK, TODAY);
-  const anchovy = list.find((x) => x.name === '멸치볶음');
-  assert.equal(anchovy.uses.length, 2);
-  assert.equal(anchovy.servings, 4);
-  assert.ok(anchovy.suggested);
+  const list = E.batchCandidates(s, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY);
+  const mapo = list.find((x) => x.name === '두부조림');
+  assert.deepEqual(mapo.uses.map((u) => [u.date, u.fridge]), [['2026-12-15', true], ['2026-12-17', true], ['2026-12-19', false], ['2026-12-22', false]]);
+  assert.equal(mapo.servings, 8);
+  assert.ok(mapo.suggested && mapo.known);
+  assert.deepEqual(mapo.softens, ['두부']);
+  assert.ok(list.find((x) => x.name === '멸치볶음').suggested, '반찬은 한 번만 나와도');
   assert.ok(!list.find((x) => x.name === '김치찌개').suggested);
+  assert.deepEqual(E.repeatedDishes(s, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY).map((g) => g.name), ['두부조림']);
+  assert.equal(E.batchCandidates(s, { from: TODAY, to: '2026-12-15' }, TODAY).length, 1, '기간 밖은 빠짐');
 
-  const need = E.batchIngredients(s, WEEK, [anchovy]);
-  assert.deepEqual(need.map((n) => [n.name, n.qty, n.unit]), [['멸치', 100, 'g']]);
+  // 기간이 더 뒤에 시작하면 그 첫날에 만든다고 보고 가린다
+  assert.deepEqual(E.batchCandidates(s, { from: '2026-12-19', to: '2026-12-22' }, TODAY)[0].uses.map((u) => u.fridge), [true, true]);
 
-  const r = E.cookBatch(s, WEEK, [anchovy], '2026-12-13');
-  assert.equal(r.count, 2);
-  assert.equal(r.state.ingredients[0].qty, 100);
-  const mon = M.getSlot(M.getWeek(r.state, WEEK), 'mon-dinner').dishes.find((d) => d.name === '멸치볶음');
-  assert.equal(mon.prepped, '2026-12-13');
-  assert.ok(mon.cookedAt);
-  // 이미 만든 것은 다음 후보에서 빠진다
-  assert.ok(!E.batchCandidates(r.state, WEEK, TODAY).some((x) => x.name === '멸치볶음'));
+  const picks = [{ ...mapo, uses: mapo.uses.filter((u) => u.date !== '2026-12-17') }];
+  assert.deepEqual(E.batchIngredients(s, picks).map((n) => [n.name, n.qty, n.unit]), [['두부', 3, '모'], ['쌀', 360, 'g']]);
+  const r = E.cookBatch(s, picks, TODAY);
+  assert.equal(r.count, 3);
+  assert.deepEqual(r.state.ingredients.map((i) => [i.name, i.qty]), [['두부', 2], ['순두부', 1]]);
+  const at = (start, key) => M.getSlot(M.getWeek(r.state, start), key).dishes[0];
+  assert.deepEqual([at(WEEK, 'tue-lunch').prepped, at(WEEK, 'tue-lunch').frozen], [TODAY, false]);
+  assert.deepEqual([at(next, 'tue-lunch').cookedAt, at(next, 'tue-lunch').frozen], [TODAY, true]);
+  assert.equal(at(WEEK, 'thu-lunch').cookedAt, undefined);
+  // 이미 만든 것은 다음 후보와 살 것에서 빠진다
+  assert.deepEqual(E.batchCandidates(r.state, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY).find((x) => x.name === '두부조림 밥').uses.length, 1);
+  assert.deepEqual(K.weekNeeds(r.state, { from: TODAY, to: M.addDays(TODAY, 13) }, TODAY).map((n) => n.date), ['2026-12-17', '2026-12-17']);
 });
 
 test('가격·예산: 산 값 적기, 주 합계, 지난 값으로 예상 금액', () => {

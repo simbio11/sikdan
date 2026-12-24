@@ -442,3 +442,16 @@ figure.cover { margin-inline: 0; }
 .helios-ask li { margin: 10px 0; }
 .helios-ask li small { display: block; margin: 2px 0 6px; color: var(--muted); }
 .slotpick td small { display: block; font-size: 11px; }
+
+/* v0.10: 기간 장보기·몰아 만들기 */
+.period { margin-top: 4px; }
+.period label { margin-top: 0; }
+.chips.quick { margin-top: 10px; }
+.chips.quick .chip, .chip.pickday { cursor: pointer; font-size: 13px; }
+.batch li { border-top: 1px solid var(--line); padding-top: 8px; }
+.batch li:first-child { border-top: 0; }
+.batch .chips { margin: 6px 0 2px 26px; }
+.chip.pickday { background: transparent; box-shadow: inset 0 0 0 1px var(--line); color: var(--muted); }
+.chip.pickday.on { background: var(--accent); color: var(--accent-text); box-shadow: none; }
+.chip.pickday.on small { color: inherit; }
+.shop-list .sub.early { color: var(--warn); }

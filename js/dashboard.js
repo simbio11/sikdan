@@ -87,7 +87,7 @@ export function useSoonPlan(state, today, withinDays = 3) {
     for (const x of upcoming) {
       const servings = K.slotServings(state, x.slot);
       const hit = K.dishIngredients(state, x.dish, servings).some((i) => K.sameIngredient(i.name, ing.name))
-        || K.sameIngredient(x.dish.name, ing.name);
+        || K.dishUses(x.dish.name, ing.name);
       if (hit && M.expiryStatus(ing, x.date).level !== 'expired') {
         uses.push({ date: x.date, day: x.day, meal: x.meal, dish: x.dish.name });
       }
@@ -148,12 +148,12 @@ export function newMemos(state, limit = 3) {
     .slice(0, limit);
 }
 
-// 장보기 요약: 이번 주나 다음 주 목록이 있을 때만
+// 장보기 요약: 아직 지나지 않은 목록이 있을 때만
 export function shoppingSummary(state, today) {
   const sh = state.shopping;
   if (!sh || !sh.items.length) return null;
-  const start = M.weekStart(today);
-  if (sh.week < start) return null; // 지난주 목록은 보여 주지 않는다
+  const scope = K.shoppingScope(sh);
+  if (!scope || scope.to < today) return null; // 지난 목록은 보여 주지 않는다
   const left = sh.items.filter((i) => !i.checked);
   return { week: sh.week, total: sh.items.length, left: left.length, names: left.slice(0, 5).map((i) => i.name) };
 }

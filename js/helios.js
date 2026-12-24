@@ -8,8 +8,12 @@
 // - 헬리오스 글이 그대로면 다시 넣지 않는다(식단표에서 지우거나 고친 것도 그대로).
 // - 헬리오스 글이 바뀌었고 식단표 칸을 안 건드렸으면 바꾼다.
 // - 식단표 칸에 다른 것이 있거나 손댄 칸이면 덮어쓰지 않고 물어볼 것(pending)으로 남긴다.
+//
+// 먹은 기록(plan=false)은 식단표에 있던 그 끼니의 같은 메뉴를 '만듦'으로 바꾸고 재고를 빼는 데만 쓴다(mergeEaten).
+// 한 번 쓴 기록은 state.helios.eaten["날짜|끼니"] 에 적어 두 번 빼지 않는다.
 import * as M from './model.js';
 import * as K from './kitchen.js';
+import { eatLeftoverDish } from './extras.js';
 
 const MEAL_KEYS = M.MEALS.map((m) => m.key);
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
@@ -80,6 +84,21 @@ export function plansFrom(snap, today) {
   return { at: String(snap.at || ''), date: snap.date, cells };
 }
 
+// 먹은 기록만 꺼낸다: { '날짜|끼니': 글 }. plan 이 분명히 false 이고, 사본 날짜와 오늘을 넘지 않는 날만.
+export function eatenFrom(snap, today) {
+  const cells = {};
+  const oldest = M.addDays(today, -KEEP_DAYS);
+  for (const [name, body] of Object.entries(snap.items)) {
+    const m = name.match(/^agenda\?date=(\d{4}-\d{2}-\d{2})$/);
+    if (!m || m[1] > today || m[1] > snap.date || m[1] < oldest || !Array.isArray(body?.life?.meals)) continue;
+    for (const x of body.life.meals) {
+      if (!isObj(x) || !MEAL_KEYS.includes(x.slot) || x.plan !== false || typeof x.text !== 'string' || !x.text.trim()) continue;
+      cells[`${m[1]}|${x.slot}`] = x.text.trim().slice(0, 300);
+    }
+  }
+  return { at: String(snap.at || ''), date: snap.date, cells };
+}
+
 function clean(v) {
   return typeof v === 'string'
     ? v
@@ -100,12 +119,14 @@ const SHOPS = /이마트|홈플러스|롯데마트|코스트코|트레이더스|
 // 가게 이름에서 이 말만 남으면 사 온 음식으로 본다("마트 음식"). "마트 삼겹살"은 요리로 둔다.
 const READY_WORDS = /음식|아침|점심|저녁|밥|도시락|초밥|김밥|피자|치킨|델리|간편식|즉석|반찬|에서|것|거/g;
 const BLANK_WORDS = ['없음', '미정', '패스', 'x', 'none', 'null'];
+// 아직 메뉴를 안 정했다는 글. 글 전체가 이런 말일 때만 본다('맛있는 카레'는 요리).
+const UNDECIDED = /^(?:(?:맛있는|맛난|먹고\s*싶은|땡기는|있는|아무)\s*(?:거|것|음식|메뉴)|아무거나|특식|별식|냉털|냉장고\s*(?:털기|파먹기)|집밥|대충|간단(?:히|하게)|뭐\s*먹지|(?:메뉴\s*)?(?:고민(?:\s*중)?|생각\s*중|정하기|정할\s*것|추천))(?:\s*(?:먹기|먹자|먹을\s*것|해\s*먹기|해\s*먹자))?[\s.!?~ㅎㅋ]*$/;
 
 // 글 → { kind: 'none' | 'out' | 'dish', text, names }
 // out 은 요리하지 않는 끼니(외식·사 온 음식·공복)라 재료·장보기·레시피를 만들지 않는다. 공복은 skip 도 붙는다.
 export function parseMenu(raw) {
   const text = clean(raw);
-  if (!/[\p{L}\p{N}]/u.test(text) || BLANK_WORDS.includes(text.toLowerCase())) return { kind: 'none', text: '', names: [] };
+  if (!/[\p{L}\p{N}]/u.test(text) || BLANK_WORDS.includes(text.toLowerCase()) || UNDECIDED.test(text)) return { kind: 'none', text: '', names: [] };
   if (SKIP_WORDS.test(text)) return { kind: 'out', skip: true, text: text.slice(0, 40), names: [] };
   if (OUT_WORDS.test(text) || isReadyMade(text)) return { kind: 'out', text: text.slice(0, 40), names: [] };
   const names = [];
@@ -200,7 +221,7 @@ export function mergePlans(state, plans, today) {
       // 헬리오스에서 지운 계획: 손대지 않은 칸만 비운다. 손댄 칸은 식단표 것으로 보고 그대로 둔다.
       if (untouched(slot, rec)) {
         next = clearSlot(next, p);
-        res.removed.push({ ...item, text: rec.text });
+        if (!UNDECIDED.test(rec.text)) res.removed.push({ ...item, text: rec.text }); // 예전 버전이 '맛있는거'를 요리로 넣어 둔 칸은 말없이 비운다
       }
       delete recs[id];
       res.dirty = true;
@@ -241,6 +262,108 @@ export function mergePlans(state, plans, today) {
   return { ...res, state: next, asks: listAsks(next, today) };
 }
 
+// ---------- 먹은 기록 → 만듦 표시 ----------
+
+// 집에서 만든 것이 아니거나, 먹은 것이 아닐 수 있는 글. 이런 기록으로는 재고를 빼지 않는다.
+const NOT_COOKED = /밀키트|즉석|냉동식품|간편식|레토르트|3분|도시락|남은|남긴|어제|데워|데운|사\s*온|산\s*거|얻어|선물|예정|계획|취소|못\s*먹|안\s*먹|말고|대신|빼고|(?:중국|고깃|고기|분식|국밥|백반|술|한식|일식|양식|밥)집(?!에서\s*만든)|휴게소|구내|교회|병원|회사/;
+const NUM = '\\d+(?:[.,/~]\\d+)*';
+const UNIT = '(?:인분|공기|그릇|접시|대접|컵|개|알|줄|조각|장|마리|봉지|봉|팩|캔|병|판|모|kg|g|ml|l|cc|kcal|칼로리|끼|숟갈|국자)';
+const AMOUNT = new RegExp(`\\s*(?:=\\s*)?(?:약\\s*)?(?:${NUM}\\s*${UNIT}?|(?:반|한|두|세|네|다섯)\\s*${UNIT})\\s*(?:씩|쯤|정도)?$`, 'i');
+const ATE = /\s*(?:해\s*|만들어\s*)?(?:먹음|먹었(?:어요|어|다|음)|완료)$/;
+
+// 먹은 기록 글 → 요리 이름들(dishCore). 양·열량·괄호는 떼고 더하기·쉼표로 나눈다. 집에서 만든 것인지 모르겠으면 빈 목록.
+export function parseEaten(raw) {
+  const text = String(raw || '').replace(/\[\[(?:[^\]|]*\|)?([^\]]*)\]\]/g, '$1').replace(/\*\*/g, '').replace(/\s+/g, ' ').trim();
+  if (!text || SKIP_WORDS.test(text) || OUT_WORDS.test(text) || NOT_COOKED.test(text) || new RegExp(SHOPS.source).test(text)) return [];
+  const names = [];
+  for (const part of text.replace(/[(（][^()（）]*[)）]/g, ' ').replace(/(?:=\s*)?(?:약\s*)?\d[\d,.]*\s*kcal/gi, ' ').split(/\s*(?:[,，、+＋·•&;]|\/(?!\d))\s*/)) {
+    let name = part.replace(/^[-*]\s*/, '').replace(/^집(?:에서|밥)?\s+/, '').trim();
+    for (let before = ''; before !== name;) {
+      before = name;
+      name = name.replace(ATE, '').replace(AMOUNT, '').trim();
+    }
+    const core = /[\p{L}]/u.test(name) ? K.dishCore(name) : '';
+    if (core && !names.includes(core)) names.push(core);
+  }
+  return names;
+}
+
+const eatenLog = (state) => (isObj(state.helios?.eaten) ? state.helios.eaten : {});
+const alike = (a, b) => a !== b && Math.min(a.length, b.length) >= 2 && (a.endsWith(b) || b.endsWith(a));
+
+/**
+ * 헬리오스에 먹었다고 적은 끼니를 식단표의 같은 날·같은 끼니·같은 메뉴에 '만듦'으로 옮기고 재고를 뺀다.
+ * - 이름이 같을 때만 저절로 한다. 비슷할 뿐이면(김치찌개 / 돼지고기 김치찌개) 물어볼 것(asks)으로 남긴다.
+ * - 이미 만든 것, 완료를 취소했던 것, 한 번 처리한 기록은 건드리지 않는다.
+ * → { state, dirty, marked: [{ date, meal, name, used, missing, unknown, leftover }], asks }
+ */
+export function mergeEaten(state, eaten, today) {
+  const last = Date.parse(state.helios?.at || '');
+  if (last && Date.parse(eaten.at) < last) return { state, dirty: false, marked: [], asks: listEatenAsks(state) };
+  let next = state;
+  let dirty = false;
+  const marked = [];
+  const log = { ...eatenLog(state) };
+  const order = (id) => id.slice(0, 11) + MEAL_KEYS.indexOf(id.slice(11));
+  for (const id of Object.keys(eaten.cells).sort((a, b) => order(a).localeCompare(order(b)))) {
+    const p = split(id);
+    const names = parseEaten(eaten.cells[id]);
+    const seen = log[id]?.done || [];
+    let done = seen;
+    let ask = null;
+    for (const dish of slotAt(next, p).cook ? slotAt(next, p).dishes : []) {
+      const core = K.dishCore(dish.name);
+      if (done.includes(core)) continue;
+      if (names.includes(core)) {
+        done = [...done, core];
+        if (dish.cookedAt || dish.undone) continue;
+        const r = K.cookDish(next, p.start, p.key, dish.id, p.date, undefined, { record: eaten.cells[id].slice(0, 80) });
+        next = dish.leftover ? eatLeftoverDish(r.state, dish) : r.state;
+        marked.push({ date: p.date, meal: p.meal, name: dish.name, leftover: Boolean(dish.leftover), used: r.used, missing: r.missing, unknown: r.unknown });
+      } else if (!ask && !dish.cookedAt && !dish.undone && !dish.leftover && names.some((n) => alike(n, core))) {
+        ask = { dishId: dish.id, text: eaten.cells[id].slice(0, 80) };
+      }
+    }
+    if (done === seen && JSON.stringify(ask) === JSON.stringify(log[id]?.ask || null)) continue;
+    log[id] = { done, ...(ask ? { ask } : {}) };
+    dirty = true;
+  }
+  const oldest = M.addDays(today, -KEEP_DAYS);
+  if (dirty) {
+    for (const id of Object.keys(log)) if (id.slice(0, 10) < oldest) delete log[id];
+    next = { ...next, helios: { ...(next.helios || {}), at: eaten.at, eaten: log } };
+  }
+  return { state: next, dirty, marked, asks: listEatenAsks(next) };
+}
+
+// 비슷한 메뉴를 먹었다고 적혀 있어 여쭤볼 것
+export function listEatenAsks(state) {
+  return Object.entries(eatenLog(state))
+    .filter(([, r]) => r?.ask)
+    .map(([id, r]) => ({ id, ...split(id), text: r.ask.text, dish: K.findDish(state, split(id).start, split(id).key, r.ask.dishId) }))
+    .filter((a) => a.dish && !a.dish.cookedAt)
+    .sort((a, b) => a.id.localeCompare(b.id));
+}
+
+// 답: yes 면 만든 것으로 표시하고 재고를 뺀다. 어느 쪽이든 다시 묻지 않는다.
+export function answerEaten(state, id, yes) {
+  const a = listEatenAsks(state).find((x) => x.id === id);
+  if (!a) return { state, result: null };
+  const { ask, ...rec } = eatenLog(state)[id];
+  const r = yes ? K.cookDish(state, a.start, a.key, a.dish.id, a.date, undefined, { record: ask.text }) : null;
+  const next = r ? r.state : state;
+  const done = [...rec.done, K.dishCore(a.dish.name)];
+  return { state: { ...next, helios: { ...next.helios, eaten: { ...eatenLog(next), [id]: { ...rec, done } } } }, result: r };
+}
+
+// 표시한 것을 한 줄로
+export function eatenText(marked) {
+  if (!marked.length) return '';
+  const few = (list) => (list.length > 4 ? `${list.slice(0, 4).join(', ')} 외 ${list.length - 4}개` : list.join(', '));
+  const used = [...new Set(marked.flatMap((x) => x.used))];
+  return `헬리오스에 먹었다고 적은 ${few([...new Set(marked.map((x) => x.name))])}을(를) 만든 것으로 표시했어요.${used.length ? ` 재고에서 뺀 것: ${few(used)}.` : ''}`;
+}
+
 // 헬리오스와 식단표가 달라서 고르셔야 하는 칸
 export function listAsks(state, today) {
   return Object.entries(records(state))
@@ -279,7 +402,11 @@ export function resultText(r) {
     r.removed.length ? `지운 메뉴 ${r.removed.length}개` : '',
     r.out.length ? `요리 안 하는 끼니 ${r.out.length}개` : '',
   ].filter(Boolean);
-  const ask = r.asks.length ? `골라 주실 칸이 ${r.asks.length}개 있어요.` : '';
-  if (!parts.length) return ask || '헬리오스 식단 계획과 같아요.';
-  return `헬리오스에서 ${parts.join(', ')}를 맞췄어요.${ask ? ` ${ask}` : ''}`;
+  const asks = r.asks.length + (r.eatenAsks?.length || 0);
+  const lines = [
+    parts.length ? `헬리오스에서 ${parts.join(', ')}를 맞췄어요.` : '',
+    eatenText(r.cooked || []),
+    asks ? `식단표에서 골라 주실 것이 ${asks}개 있어요.` : '',
+  ].filter(Boolean);
+  return lines.join(' ') || '헬리오스 식단 계획과 같아요.';
 }

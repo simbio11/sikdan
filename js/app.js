@@ -24,7 +24,8 @@ const ui = {
   memoFilter: 'waiting',
   weekOffset: 0,
   checkup: null, // 식단 계획 진행 상태
-  shopWeek: null,
+  shopScope: null, // 장보기에서 보는 기간 { from, to }. 비면 저장된 목록의 기간
+  shopPeriod: false, // '기간 정하기'를 펼쳤는지
   filling: false, // 장보기에서 AI 로 재료를 채우는 중
 };
 
@@ -242,6 +243,7 @@ function dishNutri(s, dish, servings) {
 }
 
 // 요리하지 않는 끼니(헬리오스에 외식·사 온 음식 등으로 적은 칸)
+const scopeLabel = (x) => `${M.formatMonthDay(x.from)} ~ ${M.formatMonthDay(x.to)}`;
 const isOut = (slot) => Boolean(slot.out && !slot.cook && !slot.dishes.length);
 
 function mealName(key) {
@@ -294,6 +296,8 @@ function renderHome(s) {
     nextLine = `<p class="next">다음 요리는 <b>${whenLabel(next.date, t)} ${next.meal.label}</b> ${next.dishes.map((d) => dishButton(next.start, next.key, d)).join('')}
       ${next.missing.length ? `<small class="muted">사야 할 것: ${esc(next.missing.join(', '))}</small>` : ''}</p>`;
   }
+  const frozen = meals.flatMap((m) => m.slot.dishes.filter((d) => d.cookedAt && d.frozen).map((d) => d.name));
+  if (frozen.length) nextLine += `<p class="need ok">${icon('timer')}<span>미리 만들어 얼려 둔 <b>${esc(frozen.join(', '))}</b>은(는) 꺼내서 속까지 뜨겁게 데워요.</span></p>`;
   if (meals.some((m) => m.slot.dishes.some((d) => !d.cookedAt))) nextLine += '<p class="muted small">메뉴를 누르면 레시피를 보고, 다 만들면 재고에서 빼요.</p>';
   const todayN = N.sumNutrition(meals.flatMap((m) => m.slot.dishes.filter((d) => !d.leftover).map((d) => dishNutri(s, d, K.slotServings(s, m.slot)))));
   if (todayN.count && todayN.kcal) {
@@ -347,7 +351,7 @@ function renderHome(s) {
       <ul class="week-list">${weekRows}</ul>
     </section>
     ${shop ? `<section class="card">
-      <div class="card-head"><h2>장보기 <small>${M.weekLabel(shop.week)}</small></h2><a href="#/shop" class="link">목록</a></div>
+      <div class="card-head"><h2>장보기 <small>${scopeLabel(K.shoppingScope(s.shopping))}</small></h2><a href="#/shop" class="link">목록</a></div>
       ${shop.left ? `<p>살 것 ${shop.left}개가 남았어요.</p><div class="chips">${shop.names.map((n) => `<span class="chip">${esc(n)}</span>`).join('')}${shop.left > shop.names.length ? `<span class="chip muted">외 ${shop.left - shop.names.length}개</span>` : ''}</div>` : '<p>목록에 있는 것을 다 샀어요.</p>'}
     </section>` : ''}
     ${memos.length ? `<section class="card">
@@ -646,12 +650,13 @@ function renderPlan(s) {
     </div>
     <p class="muted small center">요리할 칸 ${M.cookSlotCount(week)}개 중 ${M.filledSlotCount(week)}개 채움 · 칸을 눌러 메뉴·레시피를 보고, 끌어서 옮겨요.</p>
     ${heliosAskHtml(s)}
+    ${eatenAskHtml(s)}
     <table class="plan"><thead><tr><th></th>${meals.map((m) => `<th scope="col">${m.label}</th>`).join('')}</tr></thead>
       <tbody>${rows}</tbody></table>
     <div class="row center wrap">
       ${ui.weekOffset !== 0 ? '<button class="btn ghost" id="wk-now">이번 주로</button>' : ''}
       <button type="button" class="btn ghost" id="ahead-open">${icon('plus')}날짜 정해 미리 적기</button>
-      <button type="button" class="btn ghost" id="batch-open">${icon('timer')}반찬 몰아 만들기</button>
+      <button type="button" class="btn ghost" id="batch-open">${icon('timer')}몰아 만들기</button>
       <button type="button" class="btn ghost" id="helios-in">${icon('inbox')}헬리오스에서 가져오기</button>
       <a class="btn ghost" href="#/recipes">${icon('memo')}레시피 보관함</a>
     </div>
@@ -709,7 +714,7 @@ bind.plan = (s) => {
   $('#wk-prev').onclick = () => { ui.weekOffset--; render(); };
   $('#wk-next').onclick = () => { ui.weekOffset++; render(); };
   $('#wk-now')?.addEventListener('click', () => { ui.weekOffset = 0; render(); });
-  $('#batch-open').onclick = () => openBatch(start);
+  $('#batch-open').onclick = () => openBatch(start > today() ? K.weekScope(start) : { from: today(), to: M.addDays(today(), 6) });
   $('#ahead-open').onclick = () => openAhead(start > today() ? start : M.addDays(today(), 7));
   document.querySelectorAll('[data-goweek]').forEach((b) => {
     b.onclick = () => { ui.weekOffset = Math.round(M.daysBetween(M.weekStart(today()), b.dataset.goweek) / 7); render(); };
@@ -722,6 +727,17 @@ bind.plan = (s) => {
       const [date, meal] = id.split('|');
       followCookKeys([{ date, meal }]);
       toast(choice === 'keep' ? '식단표 메뉴를 그대로 뒀어요.' : choice === 'both' ? '두 메뉴를 다 넣었어요.' : '헬리오스에 맞췄어요.');
+    };
+  });
+  document.querySelectorAll('[data-eask]').forEach((b) => {
+    b.onclick = () => {
+      const [id, yes] = b.dataset.eask.split('#');
+      let r;
+      store.update((st) => {
+        r = H.answerEaten(st, id, yes === 'yes');
+        return r.state;
+      });
+      toast(r.result ? `만든 것으로 표시했어요.${r.result.used.length ? ` 재고에서 뺀 것: ${r.result.used.join(', ')}.` : ''}` : '그대로 뒀어요.', 3500);
     };
   });
   document.querySelectorAll('.cell').forEach((c) => {
@@ -738,49 +754,109 @@ bind.plan = (s) => {
   });
 };
 
-// 주말에 평일 반찬을 몰아 만들기
-function openBatch(start) {
+const MAX_PERIOD = 31; // 한 번에 고를 수 있는 날 수
+
+// 날짜 칸에서 고른 기간을 쓸 수 있게 다듬는다: 오늘부터, 처음 날 ≤ 마지막 날, 한 달까지
+function cleanPeriod(from, to, moved = 'from') {
   const t = today();
-  const s = store.get();
-  const list = E.batchCandidates(s, start, M.weekStart(t) === start ? t : start);
-  if (!list.length) {
-    return openDialog(`<h2>반찬 몰아 만들기</h2><p>이 주 평일에 아직 안 만든 요리가 없어요. 식단표에 평일 메뉴를 넣으면 여기서 골라 한 번에 만들 수 있어요.</p>
-      <div class="row end"><button value="cancel" class="btn">닫기</button></div>`);
+  const ok = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+  let a = ok(from) && from > t ? from : t;
+  let b = ok(to) && to > t ? to : t;
+  if (a > b) {
+    if (moved === 'to') a = b;
+    else b = a;
   }
-  const chosen = new Set(list.filter((x) => x.suggested).map((x) => x.id));
+  const last = M.addDays(a, MAX_PERIOD - 1);
+  return { from: a, to: b > last ? last : b };
+}
+
+const periodInputs = (id, scope) => `<div class="grid2 period">
+      <label>처음 날<input type="date" id="${id}-from" value="${scope.from}" min="${today()}"></label>
+      <label>마지막 날<input type="date" id="${id}-to" value="${scope.to}" min="${today()}" max="${M.addDays(scope.from, MAX_PERIOD - 1)}"></label></div>`;
+
+// 며칠 먹을 것을 한 번에 만들기. 같은 요리의 먹을 날마다 냉장으로 되는지 냉동해야 하는지 보여 주고 고르게 한다.
+function openBatch(where) {
+  const t = today();
+  let scope = K.toScope(where);
+  let list = [];
+  let chosen = new Set(); // 'useId'
+  const useId = (u) => `${u.start}|${u.key}|${u.dishId}`;
+  const load = () => {
+    list = E.batchCandidates(store.get(), scope, t).sort((a, b) => Number(b.suggested) - Number(a.suggested));
+    // 두 번 넘게 나오는 요리와 반찬에서, 냉장으로 되는 날만 먼저 골라 둔다. 얼릴 날은 직접 고르게 한다.
+    chosen = new Set(list.filter((g) => g.suggested).flatMap((g) => g.uses.filter((u) => u.fridge).map(useId)));
+  };
   const draw = () => {
-    const picks = list.filter((x) => chosen.has(x.id));
-    const ings = K.markHave(store.get(), E.batchIngredients(store.get(), start, picks), t);
-    const unknown = picks.filter((x) => !x.known).map((x) => x.name);
+    const picks = list.map((g) => ({ ...g, uses: g.uses.filter((u) => chosen.has(useId(u))) })).filter((g) => g.uses.length);
+    const all = picks.flatMap((g) => g.uses);
+    const cold = all.filter((u) => u.fridge).length;
+    const ice = all.length - cold;
+    const soft = [...new Set(picks.filter((g) => g.uses.some((u) => !u.fridge)).flatMap((g) => g.softens))];
+    const ings = K.markHave(store.get(), E.batchIngredients(store.get(), picks), t);
+    const unknown = picks.filter((g) => !g.known).map((g) => g.name);
     openDialog(`
-      <h2>반찬 몰아 만들기 <small>${M.weekLabel(start)}</small></h2>
-      <p class="muted small">주말에 한꺼번에 만들어 둘 평일 요리를 골라요. 반찬과 두 번 이상 나오는 요리를 먼저 골라 뒀어요.</p>
-      <ul class="preview">${list.map((x) => `<li><label class="check"><input type="checkbox" data-pick="${esc(x.id)}" ${chosen.has(x.id) ? 'checked' : ''}>
-        <span><b>${esc(x.name)}</b> <small class="muted">${esc(x.uses.map((u) => slotName(u.key)).join(', '))} · 모두 ${x.servings}인분${x.known ? '' : ' · 재료 모름'}</small></span></label></li>`).join('')}</ul>
-      ${picks.length ? `<h3>한꺼번에 필요한 재료</h3>
+      <h2>몰아 만들기</h2>
+      <p class="muted small">며칠 먹을 것을 한 번에 만들어요. ${scope.from > t ? dayText(scope.from) : '오늘'}에 만든다고 보고, 냉장으로 되는 날만 먼저 골라 뒀어요. 더 뒤에 먹을 날도 누르면 얼려 둘 몫으로 들어가요.</p>
+      ${periodInputs('batch', scope)}
+      ${list.length ? `<ul class="preview batch">${list.map((g) => {
+        const on = g.uses.filter((u) => chosen.has(useId(u))).length;
+        return `<li><label class="check"><input type="checkbox" data-pick="${esc(g.id)}" ${on ? 'checked' : ''}>
+        <span><b>${esc(g.name)}</b> <small class="muted">${g.uses.length}끼 중 ${on}끼${on ? ` · ${g.uses.filter((u) => chosen.has(useId(u))).reduce((n, u) => n + u.servings, 0)}인분` : ''} · 냉장 ${E.fridgeDays(g.role)}일쯤${g.known ? '' : ' · 재료 모름'}</small></span></label>
+        <div class="chips">${g.uses.map((u) => `<button type="button" class="chip pickday ${chosen.has(useId(u)) ? 'on' : ''} ${u.fridge ? '' : 'ice'}" data-use="${esc(useId(u))}" aria-pressed="${chosen.has(useId(u))}">${dayText(u.date)} ${mealLabel(u.meal)}${u.fridge ? '' : ' <small>냉동</small>'}</button>`).join('')}</div></li>`;
+      }).join('')}</ul>`
+      : '<p>이 기간에는 아직 안 만든 요리가 없어요. 식단표에 메뉴를 넣거나 기간을 바꿔 보세요.</p>'}
+      ${picks.length ? `<p class="notice">${[cold ? `냉장 ${cold}끼` : '', ice ? `냉동 ${ice}끼` : ''].filter(Boolean).join(', ')}로 나눠 담아요. 만든 뒤 바로 식혀서 넣고, ${ice ? "'냉동'이라고 적힌 날 것은 꼭 얼려 두세요." : '적힌 날까지 먹어요.'}${soft.length ? ` ${esc(M.withTopic(soft.join('·')))} 얼리면 식감이 달라져요.` : ''}</p>
+        <h3>한꺼번에 필요한 재료</h3>
         ${ings.length ? `<ul class="ing-list">${ings.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>` : ''}
-        ${unknown.length ? `<p class="muted small">재료를 몰라 빠진 요리: ${esc(unknown.join(', '))}. 레시피를 먼저 찾으면 들어가요.</p>` : ''}
-        <p class="muted small">밀폐 용기에 나눠 냉장하고, 3~4일 안에 먹을 만큼만 만들어요. 그보다 뒤에 먹을 것은 냉동해 두세요.</p>` : ''}
-      <div class="row end"><button value="cancel" class="btn ghost">닫기</button>
+        ${unknown.length ? `<p class="muted small">재료를 몰라 빠진 요리: ${esc(unknown.join(', '))}. 장보기의 '재료 한 번에 채우기'로 채우면 들어가요.</p>` : ''}` : ''}
+      <div class="row end wrap"><button value="cancel" class="btn ghost">닫기</button>
+        ${picks.length ? `<button type="button" class="btn ghost" data-act="shop">${icon('shop')}이 기간 장보기</button>` : ''}
         <button type="button" class="btn" data-act="cook" ${picks.length ? '' : 'disabled'}>${icon('check')}다 만들었어요</button></div>`, (form, close) => {
+      for (const which of ['from', 'to']) {
+        const input = form.querySelector(`#batch-${which}`);
+        if (input) {
+          input.onchange = () => {
+            scope = cleanPeriod(form.querySelector('#batch-from').value, form.querySelector('#batch-to').value, which);
+            load();
+            draw();
+          };
+        }
+      }
       form.querySelectorAll('[data-pick]').forEach((c) => {
         c.onchange = () => {
-          if (c.checked) chosen.add(c.dataset.pick);
-          else chosen.delete(c.dataset.pick);
+          const g = list.find((x) => x.id === c.dataset.pick);
+          // 켤 때는 냉장으로 되는 날부터. 그런 날이 없으면 모두(얼릴 것)
+          const cool = g.uses.filter((u) => u.fridge);
+          for (const u of g.uses) chosen.delete(useId(u));
+          if (c.checked) for (const u of cool.length ? cool : g.uses) chosen.add(useId(u));
           draw();
         };
+      });
+      form.querySelectorAll('[data-use]').forEach((b) => {
+        b.onclick = () => {
+          if (!chosen.delete(b.dataset.use)) chosen.add(b.dataset.use);
+          draw();
+        };
+      });
+      form.querySelector('[data-act="shop"]')?.addEventListener('click', () => {
+        close();
+        ui.shopScope = scope;
+        ui.shopPeriod = !K.isWeekScope(scope);
+        if (currentView().key === 'shop') render();
+        else location.hash = '#/shop';
       });
       form.querySelector('[data-act="cook"]').onclick = () => {
         let r;
         store.update((st) => {
-          r = E.cookBatch(st, start, picks, today());
+          r = E.cookBatch(st, picks, today());
           return r.state;
         });
         close();
-        toast(`${r.count}끼 몫을 만든 것으로 적었어요.${r.used.length ? ` 재고에서 ${r.used.join(', ')}을(를) 뺐어요.` : ''}`, 4000);
+        toast(`${r.count}끼 몫을 만든 것으로 적었어요.${ice ? ` ${ice}끼는 얼려 두세요.` : ''}${r.used.length ? ` 재고에서 ${r.used.join(', ')}을(를) 뺐어요.` : ''}`, 4500);
       };
     });
   };
+  load();
   draw();
 }
 
@@ -826,7 +902,10 @@ function followCookKeys(items) {
 async function applyHelios(file) {
   const snap = await H.readSnapshot(file.bytes);
   const plans = H.plansFrom(snap, today());
-  const r = H.mergePlans(store.get(), plans, today());
+  const plan = H.mergePlans(store.get(), plans, today());
+  // 먹었다고 적은 기록은 식단표의 같은 메뉴를 '만듦'으로 옮긴다
+  const ate = H.mergeEaten(plan.state, H.eatenFrom(snap, today()), today());
+  const r = { ...plan, state: ate.state, dirty: plan.dirty || ate.dirty, cooked: ate.marked, eatenAsks: ate.asks };
   if (r.dirty) {
     store.update(() => r.state);
     followCookKeys([...r.added, ...r.changed, ...r.removed, ...r.out]);
@@ -845,7 +924,7 @@ async function refreshHelios({ force = false } = {}) {
     const file = await NATIVE.readPicked(HELIOS_KEY);
     if (!file) throw new Error('헬리오스 파일을 다시 골라 주세요.');
     const r = await applyHelios(file);
-    if (!force && r.dirty && (r.added.length || r.changed.length || r.removed.length || r.asks.length)) toast(H.resultText(r), 4000);
+    if (!force && r.dirty && (r.added.length || r.changed.length || r.removed.length || r.asks.length || r.cooked.length || r.eatenAsks.length)) toast(H.resultText(r), r.cooked.length ? 6000 : 4000);
     return r;
   } catch (e) {
     setHeliosMeta({ error: e.message || '헬리오스 파일을 읽지 못했어요.' });
@@ -875,12 +954,25 @@ function heliosAskHtml(s) {
         ${a.menu.kind === 'dish' ? `<button type="button" class="chip" data-hask="${a.id}#both">둘 다</button>` : ''}</div></li>`).join('')}</ul></section>`;
 }
 
+// 비슷한 메뉴를 먹었다고 적혀 있어서 여쭤보는 것
+function eatenAskHtml(s) {
+  const asks = H.listEatenAsks(s);
+  if (!asks.length) return '';
+  return `<section class="card helios-ask"><h3>헬리오스에 먹었다고 적은 것 ${asks.length}개</h3>
+    <p class="muted small">식단표 메뉴와 이름이 비슷해요. 같은 요리면 만든 것으로 표시하고 재고에서 빼요.</p>
+    <ul class="plain">${asks.map((a) => `<li><b>${dayText(a.date)} ${mealLabel(a.meal)}</b>
+      <small>헬리오스: ${esc(a.text)}<br>식단표: ${esc(a.dish.name)}</small>
+      <div class="row wrap"><button type="button" class="chip" data-eask="${a.id}#yes">네, 만들었어요</button>
+        <button type="button" class="chip" data-eask="${a.id}#no">아니요</button></div></li>`).join('')}</ul></section>`;
+}
+
 function heliosResultHtml(r) {
   const s = store.get();
   const row = (label, list) => (list.length ? `<li><b>${label} ${list.length}개</b><br><small>${list.map((x) => `${dayText(x.date)} ${mealLabel(x.meal)} ${esc(x.text)}`).join(' · ')}</small></li>` : '');
   const hidden = [...new Set([...r.added, ...r.changed, ...r.out].map((x) => x.meal))].filter((k) => !s.settings.visibleMeals.includes(k));
   return `<p class="notice">${esc(H.resultText(r))}</p>
-    <ul class="plain">${row('새로 넣음', r.added)}${row('바꿈', r.changed)}${row('헬리오스에서 지워서 뺌', r.removed)}${row('요리 안 하는 끼니', r.out)}</ul>
+    <ul class="plain">${row('새로 넣음', r.added)}${row('바꿈', r.changed)}${row('헬리오스에서 지워서 뺌', r.removed)}${row('요리 안 하는 끼니', r.out)}${row('먹은 기록으로 만듦 표시', r.cooked.map((x) => ({ ...x, text: `${x.name}${x.leftover ? '(남은 음식)' : x.used.length ? `(재고에서 ${x.used.join(', ')})` : '(뺄 재료 정보 없음)'}` })))}</ul>
+    ${r.eatenAsks.length ? `<p class="notice warn">먹었다고 적은 것 중 ${r.eatenAsks.length}개는 식단표 메뉴와 이름이 비슷하기만 해요. 식단표 위쪽에서 확인해 주세요.</p>` : ''}
     ${r.out.length ? '<p class="muted small">외식이나 사 온 음식은 레시피와 장보기를 만들지 않아요.</p>' : ''}
     ${r.asks.length ? `<p class="notice warn">식단표에 이미 메뉴가 있는 칸 ${r.asks.length}개는 바꾸지 않았어요. 식단표 위쪽에서 골라 주세요.</p>` : ''}
     ${hidden.length ? `<p class="notice warn">${hidden.map(mealLabel).join('·')}이 식단표에 안 보이게 돼 있어요. 설정의 '식단표에 보일 끼니'에서 켜 주세요.</p>` : ''}`;
@@ -908,7 +1000,7 @@ function openHeliosIn(result = null) {
   const stale = meta.snapshotAt && Date.now() - Date.parse(meta.snapshotAt) > 2 * 24 * 60 * 60 * 1000;
   openDialog(`
     <h2>헬리오스에서 가져오기</h2>
-    ${result ? heliosResultHtml(result) : '<p class="small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣어요. 헬리오스 기록은 읽기만 해요.</p>'}
+    ${result ? heliosResultHtml(result) : '<p class="small">헬리오스 캘린더에 적어 둔 점심·저녁 계획을 식단표에 넣고, 먹었다고 적은 메뉴는 만든 것으로 표시해 재고에서 빼요. 헬리오스 기록은 읽기만 해요.</p>'}
     ${meta.snapshotAt ? `<p class="small">헬리오스가 ${fmtTime(meta.snapshotAt)}에 올린 내용이에요.${stale ? ' 며칠 지난 내용이라, 컴퓨터의 헬리오스와 구글 드라이브가 켜져 있는지 봐 주세요.' : ''}</p>` : ''}
     ${meta.error && !result ? `<p class="notice warn">${esc(meta.error)}</p>` : ''}
     ${linked
@@ -976,7 +1068,7 @@ function editSlot(start, key) {
   const others = M.DAYS.flatMap((d) => M.MEALS.filter((m) => s.settings.visibleMeals.includes(m.key)).map((m) => M.slotKey(d.key, m.key))).filter((k) => k !== key);
   const info = (d) => {
     const n = d.leftover ? null : dishNutri(s, d, servings);
-    return [d.leftover ? '남은 음식' : K.ROLES[d.role], d.helios ? '헬리오스에서' : '', d.minutes ? `${d.minutes}분` : '', n?.kcal ? `1인분 약 ${n.kcal.toLocaleString('ko-KR')}kcal` : '', d.prepped && !d.cookedAt ? `${M.formatMonthDay(d.prepped)} 미리 만듦` : '', d.cookedAt ? `${M.formatMonthDay(d.cookedAt)} ${d.leftover ? '먹음' : '만듦'}` : '', d.rating === 'good' ? '좋았어요' : d.rating === 'bad' ? '별로였어요' : ''].filter(Boolean).join(' · ');
+    return [d.leftover ? '남은 음식' : K.ROLES[d.role], d.helios ? '헬리오스에서' : '', d.minutes ? `${d.minutes}분` : '', n?.kcal ? `1인분 약 ${n.kcal.toLocaleString('ko-KR')}kcal` : '', d.prepped ? `${M.formatMonthDay(d.prepped)} 미리 만듦${d.frozen ? '(냉동)' : ''}` : '', d.cookedAt && !d.prepped ? `${M.formatMonthDay(d.cookedAt)} ${d.leftover ? '먹음' : '만듦'}${d.record ? '(헬리오스 기록)' : ''}` : '', d.rating === 'good' ? '좋았어요' : d.rating === 'bad' ? '별로였어요' : ''].filter(Boolean).join(' · ');
   };
   openDialog(`
     <h2>${slotName(key)} <small>${M.weekLabel(start)}</small></h2>
@@ -1229,7 +1321,8 @@ function openRecipe(start, key, dishId, opts = {}) {
       ${recipe ? `<button type="button" class="chip ${recipe.saved ? 'on' : ''}" data-act="keep">${recipe.saved ? '★ 보관함에 있음' : '☆ 보관함에 저장'}</button>` : ''}
     </div>
     ${nutri?.kcal ? `<p class="small nutri">1인분 ${esc(N.formatNutrition(nutri))} <small class="muted">${nutri.source === 'ai' ? 'AI 대략치' : '재료로 어림한 값'}${nutri.unknown?.length ? `, ${esc(nutri.unknown.slice(0, 3).join(', '))} 빼고` : ''}</small></p>` : ''}
-    ${cur.prepped ? `<p class="muted small">${M.formatMonthDay(cur.prepped)}에 미리 만들어 둔 반찬이에요.</p>` : ''}
+    ${cur.prepped ? `<p class="muted small">${M.formatMonthDay(cur.prepped)}에 미리 만들어 ${cur.frozen ? '얼려 둔 음식이에요. 꺼내서 속까지 뜨겁게 데워요.' : '둔 음식이에요.'}</p>` : ''}
+    ${cur.record ? `<p class="muted small">헬리오스에 '${esc(cur.record)}'(으)로 먹었다고 적혀 있어서 만든 것으로 표시했어요. 아니면 '완료 취소'를 눌러 주세요. 뺀 재고도 되돌려요.</p>` : ''}
     ${list.length ? `<h3>재료 ${need ? `<small class="muted">${need}개는 사야 해요</small>` : ''}</h3>
     <ul class="ing-list">${list.map((i) => `<li><span>${esc(i.name)} <small>${esc(M.formatQty(i))}</small></span><span class="have ${i.have}">${HAVE_LABEL[i.have]}</span></li>`).join('')}</ul>
     ${!recipe && cur.filled === 'table' ? `<p class="muted small">흔한 방법으로 어림한 재료예요. ${web ? '웹에서 레시피를 찾으면' : '레시피를 만들면'} 그 레시피 재료로 바뀌어요.</p>` : ''}`
@@ -1287,8 +1380,9 @@ function openRecipe(start, key, dishId, opts = {}) {
       openRecipe(start, key, dishId, { servings: opts.servings, notice: `${cur.name} ${n}인분을 남은 음식으로 적었어요.` });
     });
     form.querySelector('[data-act="uncook"]')?.addEventListener('click', () => {
+      const back = (cur.took || []).map((x) => x.item.name);
       store.update((st) => K.uncookDish(st, start, key, dishId));
-      openRecipe(start, key, dishId, { servings: opts.servings, notice: '완료 표시만 풀었어요. 이미 뺀 재고는 냉장고에서 고쳐 주세요.' });
+      openRecipe(start, key, dishId, { servings: opts.servings, notice: back.length ? `완료를 취소하고 재고를 되돌렸어요: ${[...new Set(back)].join(', ')}.` : cur.record ? '완료를 취소했어요. 뺀 재고는 없었어요.' : '완료 표시만 풀었어요. 이미 뺀 재고는 냉장고에서 고쳐 주세요.' });
     });
   });
 }
@@ -1621,18 +1715,27 @@ function editMemo(memoId) {
 
 // ---------- 장보기 ----------
 
-function shopWeekOf(s) {
-  return ui.shopWeek || s.shopping?.week || M.weekStart(today());
+// 보고 있는 기간: 고른 것 → 저장된 목록의 기간 → 이번 주
+function shopScopeOf(s) {
+  return ui.shopScope || K.shoppingScope(s.shopping) || K.weekScope(M.weekStart(today()));
 }
 
+const isShown = (s, scope) => K.sameScope(K.shoppingScope(s.shopping), scope);
+
 function renderShop(s) {
-  const week = shopWeekOf(s);
-  const thisWeek = M.weekStart(today());
-  const has = s.shopping && s.shopping.week === week;
-  const items = has ? s.shopping.items : [];
+  const t = today();
+  const scope = shopScopeOf(s);
+  const thisWeek = M.weekStart(t);
+  const weeks = [thisWeek, M.addDays(thisWeek, 7)].map(K.weekScope);
+  const gone = scope.to < t; // 지난 목록
+  const period = ui.shopPeriod || (!gone && !weeks.some((w) => K.sameScope(w, scope)));
+  const has = isShown(s, scope);
+  // 이 기간 목록이 아직 없어도 손으로 더한 것과 체크한 것은 보인다(계산하면 새 목록에 이어진다)
+  const items = has ? s.shopping.items : K.keptItems(s.shopping);
   const checked = items.filter((i) => i.checked).length;
-  const unknown = [...new Set(K.dishesWithoutIngredients(s, week, today()).map((x) => x.dish.name))];
-  const guessed = K.guessedDishes(s, week);
+  const unknown = gone ? [] : [...new Set(K.dishesWithoutIngredients(s, scope, t).map((x) => x.dish.name))];
+  const guessed = gone ? [] : K.guessedDishes(s, scope, t);
+  const again = gone ? [] : E.repeatedDishes(s, scope, t);
   const groups = [...K.SECTIONS.map((g) => g.key), 'etc']
     .map((key) => ({ key, items: items.filter((i) => (i.section || 'etc') === key) }))
     .filter((g) => g.items.length);
@@ -1655,14 +1758,20 @@ function renderShop(s) {
     </section>`;
   return `
     <div class="seg">
-      ${[thisWeek, M.addDays(thisWeek, 7)].map((w, i) => `<button data-week="${w}" class="${w === week ? 'on' : ''}">${i ? '다음 주' : '이번 주'} ${M.weekLabel(w)}</button>`).join('')}
+      ${weeks.map((w, i) => `<button data-week="${w.from}" class="${!period && K.sameScope(w, scope) ? 'on' : ''}">${i ? '다음 주' : '이번 주'}</button>`).join('')}
+      <button id="shop-period" class="${period ? 'on' : ''}">기간 정하기</button>
     </div>
+    ${period ? `<section class="card">${periodInputs('shop', scope)}
+      <div class="chips quick">${[[3, '오늘부터 3일'], [7, '일주일'], [14, '2주']].map(([n, name]) => `<button type="button" class="chip" data-days="${n}">${name}</button>`).join('')}</div></section>` : ''}
     <section class="card">
-      <p class="small">${has ? `식단표에서 아직 안 만든 요리의 재료를 모으고, 냉장고에 있는 만큼 뺐어요. 식단을 바꿨으면 다시 계산해 주세요.` : '이 주 장보기 목록이 아직 없어요. 식단표에 메뉴를 넣고 계산해 보세요.'}</p>
+      <h2>${scopeLabel(scope)}</h2>
+      <p class="small">${gone ? `지난 장보기 목록이에요. 새로 계산하면 이번 주 목록이 되고, 손으로 더한 것과 체크한 것은 남아요.` : has ? `${scope.from > t ? M.formatMonthDay(scope.from) : '오늘'}부터 ${M.formatMonthDay(scope.to)}까지 아직 안 만든 요리의 재료를 모으고, 냉장고에 있는 만큼 뺐어요. 식단을 바꿨으면 다시 계산해 주세요.` : `이 ${period ? '기간' : '주'} 장보기 목록이 아직 없어요. 식단표에 메뉴를 넣고 계산해 보세요.${items.length ? ' 아래는 앞 목록에서 손으로 더했거나 체크한 것이에요.' : ''}`}</p>
       ${unknown.length ? `<div class="notice"><p>이름만 있는 메뉴 ${unknown.length}개는 재료를 몰라서 살 것에 빠져 있어요: <b>${esc(unknown.join(', '))}</b></p>
         <div class="row"><button type="button" class="btn ${ui.filling ? 'busy' : ''}" id="shop-fill" ${ui.filling ? 'disabled' : ''}>${ui.filling ? 'AI가 재료를 찾는 중…' : `${icon('spark')}재료 한 번에 채우기`}</button><button type="button" class="btn ghost" id="shop-hand">직접 적기</button></div></div>` : ''}
       ${guessed.length ? `<p class="muted small">흔한 방법으로 어림한 메뉴: ${esc(guessed.join(', '))}. 식단표에서 그 메뉴의 레시피를 찾은 뒤 다시 계산하면 레시피 재료로 바뀌어요.</p>` : ''}
-      <div class="row"><button type="button" class="btn ${unknown.length ? 'ghost' : ''}" id="shop-calc">식단표로 ${has ? '다시 ' : ''}계산</button>${items.length ? '<button type="button" class="btn ghost" id="shop-copy">목록 복사</button>' : ''}</div>
+      ${again.length ? `<div class="notice"><p>여러 번 나오는 메뉴: ${again.map((g) => `<b>${esc(g.name)}</b> ${g.uses.length}번(${g.uses.map((u) => M.formatMonthDay(u.date)).join(', ')})`).join(', ')}</p>
+        <div class="row"><button type="button" class="btn ghost" id="shop-batch">${icon('timer')}한 번에 만들기</button></div></div>` : ''}
+      <div class="row"><button type="button" class="btn ${unknown.length ? 'ghost' : ''}" id="shop-calc">${gone ? '이번 주로 새로 계산' : `식단표로 ${has ? '다시 ' : ''}계산`}</button>${items.length ? '<button type="button" class="btn ghost" id="shop-copy">목록 복사</button>' : ''}</div>
     </section>
     <div class="row add-line"><input id="shop-text" placeholder="더 살 것: 우유 1개, 키친타월"><button type="button" class="btn ghost" id="shop-add">${icon('plus')}더하기</button></div>
     ${groups.length ? groups.map((g) => `
@@ -1670,12 +1779,19 @@ function renderShop(s) {
         <ul class="shop-list">${g.items.map((i) => `<li class="${i.checked ? 'checked' : ''}">
           <label class="check"><input type="checkbox" data-buy="${i.id}" ${i.checked ? 'checked' : ''}>
             <span><b>${esc(i.name)}</b> ${i.qty != null ? `<small>${esc(M.formatQty(i))}</small>` : ''}
-            ${i.dishes?.length || i.have ? `<small class="muted sub">${esc([i.dishes?.length ? i.dishes.join(', ') : '', i.have ? `집에 ${i.have}` : ''].filter(Boolean).join(' · '))}</small>` : ''}</span></label>
+            ${i.dishes?.length || i.have ? `<small class="muted sub">${esc([i.dishes?.length ? i.dishes.join(', ') : '', i.have ? `집에 ${i.have}` : ''].filter(Boolean).join(' · '))}</small>` : ''}
+            ${i.early ? `<small class="sub early">${esc(earlyText(i.early))}</small>` : ''}</span></label>
           <input class="price" inputmode="numeric" data-price="${i.id}" value="${i.price ? i.price.toLocaleString('ko-KR') : ''}" placeholder="${esc(lastPriceHint(s, i))}" aria-label="${esc(i.name)} 값(원)">
           <button type="button" class="icon-btn" data-del="${i.id}" aria-label="${esc(i.name)} 빼기">×</button></li>`).join('')}</ul>
       </section>`).join('') : `<p class="empty">${!has ? '' : unknown.length ? '재료를 채우면 살 것이 여기 나와요.' : '살 것이 없어요. 냉장고에 다 있어요.'}</p>`}
     ${checked ? `<div class="row center"><button type="button" class="btn" id="shop-stock">${icon('fridge')}체크한 ${checked}개 냉장고에 넣기</button></div>` : ''}
     ${money}`;
+}
+
+// 오늘 사면 쓸 날까지 못 가는 몫
+function earlyText(e) {
+  const part = e.qty != null ? ` ${M.formatQty(e)}` : '';
+  return `${M.formatMonthDay(e.date)}부터 쓸${part} 몫은 ${e.freeze ? '사서 바로 냉동해요' : '그때 사는 게 나아요'}(냉장 ${e.days}일쯤)`;
 }
 
 function lastPriceHint(s, item) {
@@ -1688,13 +1804,14 @@ const patientFetch = (url, init) => fetch(url, { ...init, ...(globalThis.AbortSi
 
 // 재료 없는 메뉴를 한 번에 채우고 살 것을 계산한다.
 // 같은 이름의 예전 레시피 → AI(키가 있으면 한 번만 물음) → 기본 재료표. 그래도 모르는 메뉴는 직접 적게 한다.
-async function fillShop(week) {
+async function fillShop(where) {
   if (ui.filling) return;
   const t = today();
-  const names = (st) => K.dishesWithoutIngredients(st, week, t);
+  const scope = K.toScope(where);
+  const names = (st) => K.dishesWithoutIngredients(st, scope, t);
   const before = new Set(names(store.get()).map((x) => x.dish.name));
   const rest = new Map();
-  for (const x of names(K.fillFromRecipes(store.get(), week, t).state)) {
+  for (const x of names(K.fillFromRecipes(store.get(), scope, t).state)) {
     const n = K.normName(x.dish.name);
     if (!rest.has(n)) rest.set(n, { name: x.dish.name, servings: x.servings });
   }
@@ -1717,21 +1834,22 @@ async function fillShop(week) {
   }
   // AI 를 기다리는 동안 고친 것이 있을 수 있어 지금 기록에서 아직 비어 있는 메뉴에만 넣는다
   store.update((st) => {
-    const a = K.fillFromRecipes(M.ensureWeek(st, week), week, t).state;
-    return K.refreshShopping(K.fillIngredients(a, week, fills, t).state, week, t);
+    const a = K.fillFromRecipes(st, scope, t).state;
+    return K.refreshShopping(K.fillIngredients(a, scope, fills, t).state, scope, t);
   });
   const now = store.get();
   const left = new Set(names(now).map((x) => x.dish.name));
   const done = [...before].filter((n) => !left.has(n)).length;
   const buy = now.shopping.items.filter((i) => !i.checked).length;
   toast([trouble && `${trouble}${Object.keys(fills).length ? ' 대신 앱에 있는 기본 재료를 썼어요.' : ''}`, done ? `메뉴 ${done}개의 재료를 채웠어요. 살 것은 ${buy}개예요.` : '', left.size ? `${left.size}개는 재료를 몰라요.` : ''].filter(Boolean).join(' '), trouble ? 5000 : 3500);
-  if (left.size && currentView().key === 'shop' && shopWeekOf(now) === week && !$('#dialog')?.open) openFillByHand(week);
+  if (left.size && currentView().key === 'shop' && K.sameScope(shopScopeOf(now), scope) && !$('#dialog')?.open) openFillByHand(scope);
 }
 
 // 재료를 직접 적는 창(처음 보는 메뉴, 또는 우리 집 방식대로 적고 싶을 때)
-function openFillByHand(week) {
+function openFillByHand(where) {
+  const scope = K.toScope(where);
   const list = [];
-  for (const x of K.dishesWithoutIngredients(store.get(), week, today())) {
+  for (const x of K.dishesWithoutIngredients(store.get(), scope, today())) {
     if (!list.some((d) => K.normName(d.name) === K.normName(x.dish.name))) list.push({ name: x.dish.name, servings: x.servings });
   }
   if (!list.length) return;
@@ -1748,7 +1866,7 @@ function openFillByHand(week) {
       });
       const n = Object.keys(fills).length;
       if (!n) return toast('재료를 하나 이상 적어 주세요.');
-      store.update((st) => K.refreshShopping(K.fillIngredients(M.ensureWeek(st, week), week, fills, today()).state, week, today()));
+      store.update((st) => K.refreshShopping(K.fillIngredients(st, scope, fills, today()).state, scope, today()));
       close();
       toast(`메뉴 ${n}개의 재료를 넣었어요. 살 것은 ${store.get().shopping.items.filter((x) => !x.checked).length}개예요.`, 3500);
     };
@@ -1763,18 +1881,37 @@ function openFillByHand(week) {
 }
 
 bind.shop = (s) => {
-  const week = shopWeekOf(s);
-  document.querySelectorAll('[data-week]').forEach((b) => { b.onclick = () => { ui.shopWeek = b.dataset.week; render(); }; });
+  const scope = shopScopeOf(s);
+  const show = (next, period) => {
+    ui.shopScope = next;
+    ui.shopPeriod = period;
+    render();
+  };
+  document.querySelectorAll('[data-week]').forEach((b) => { b.onclick = () => show(K.weekScope(b.dataset.week), false); });
+  $('#shop-period').onclick = () => {
+    if (ui.shopPeriod) return;
+    const saved = K.shoppingScope(s.shopping);
+    // 전에 정해 둔 기간 목록이 있으면 그것을, 없으면 오늘부터 2주
+    show(saved && !K.isWeekScope(saved) && saved.to >= today() ? saved : { from: today(), to: M.addDays(today(), 13) }, true);
+  };
+  for (const which of ['from', 'to']) {
+    const input = $(`#shop-${which}`);
+    if (input) input.onchange = () => show(cleanPeriod($('#shop-from').value, $('#shop-to').value, which), true);
+  }
+  document.querySelectorAll('[data-days]').forEach((b) => { b.onclick = () => show({ from: today(), to: M.addDays(today(), Number(b.dataset.days) - 1) }, true); });
+  $('#shop-batch')?.addEventListener('click', () => openBatch({ from: scope.from > today() ? scope.from : today(), to: scope.to }));
   $('#shop-calc').onclick = () => {
-    store.update((st) => K.refreshShopping(M.ensureWeek(st, week), week, today()));
+    const next = scope.to < today() ? K.weekScope(M.weekStart(today())) : scope;
+    ui.shopScope = next;
+    store.update((st) => K.refreshShopping(st, next, today()));
     toast('장보기 목록을 새로 계산했어요.');
   };
-  $('#shop-fill')?.addEventListener('click', () => fillShop(week));
-  $('#shop-hand')?.addEventListener('click', () => openFillByHand(week));
+  $('#shop-fill')?.addEventListener('click', () => fillShop(scope));
+  $('#shop-hand')?.addEventListener('click', () => openFillByHand(scope));
   $('#shop-copy')?.addEventListener('click', async () => {
     const st = store.get();
     const text = [...K.SECTIONS.map((g) => g.key), 'etc'].map((key) => {
-      const its = st.shopping.items.filter((i) => (i.section || 'etc') === key && !i.checked);
+      const its = (isShown(st, scope) ? st.shopping.items : K.keptItems(st.shopping)).filter((i) => (i.section || 'etc') === key && !i.checked);
       return its.length ? `[${K.sectionLabel(key)}]\n${its.map((i) => `- ${i.name}${i.qty != null ? ` ${M.formatQty(i)}` : ''}`).join('\n')}` : '';
     }).filter(Boolean).join('\n\n');
     try {
@@ -1787,10 +1924,7 @@ bind.shop = (s) => {
   $('#shop-add').onclick = () => {
     const text = $('#shop-text').value;
     if (!text.trim()) return toast('살 것을 적어 주세요.');
-    store.update((st) => {
-      const base = st.shopping && st.shopping.week === week ? st : { ...st, shopping: { week, items: [] } };
-      return K.addShoppingItem(base, text, week);
-    });
+    store.update((st) => K.addShoppingItem(K.switchShopping(st, scope), text, M.weekStart(scope.from)));
   };
   document.querySelectorAll('[data-buy]').forEach((c) => {
     c.onchange = () => store.update((st) => ({ ...st, shopping: { ...st.shopping, items: st.shopping.items.map((i) => (i.id === c.dataset.buy ? { ...i, checked: c.checked } : i)) } }));
@@ -2004,7 +2138,8 @@ bind.checkup = (s) => {
       n = K.refreshShopping(n, c.target, today());
       return { ...n, settings: { ...n.settings, lastCheckup: c.target } };
     });
-    ui.shopWeek = c.target;
+    ui.shopScope = K.weekScope(c.target);
+    ui.shopPeriod = false;
     if (withDraft) planner.clear();
     go(5);
   };
@@ -2103,7 +2238,9 @@ function planRecipe(id) {
       const key = M.slotKey(f.get('day'), f.get('meal'));
       store.update((st) => {
         const n = K.addRecipeToSlot(st, week, key, id);
-        return n.shopping && n.shopping.week === week ? K.refreshShopping(n, week, today()) : n;
+        const scope = K.shoppingScope(n.shopping);
+        const date = E.slotDate(week, key);
+        return scope && scope.from <= date && date <= scope.to ? K.refreshShopping(n, scope, today()) : n;
       });
       close();
       toast(`${slotName(key)}에 넣었어요.`);
@@ -2250,7 +2387,7 @@ function renderSettings(s) {
       </div>
       <div class="row"><button type="button" class="btn danger" id="wipe">모두 지우기</button></div>
     </section>
-    <p class="muted small center">식단 v0.9.0 · 안드로이드 앱</p>`;
+    <p class="muted small center">식단 v0.10.0 · 안드로이드 앱</p>`;
 }
 
 bind.settings = () => {

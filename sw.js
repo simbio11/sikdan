@@ -1,7 +1,7 @@
 // 앱 화면 파일을 저장해 두고 오프라인에서도 열리게 한다.
 // 하루 한 번 알림(Periodic Background Sync, 설치한 안드로이드 크롬 앱 등)도 여기서 보낸다.
 // 파일을 바꾸면 VERSION 을 올린다.
-const VERSION = 'sikdan-v13';
+const VERSION = 'sikdan-v14';
 importScripts('./js/alerts.js');
 
 const FILES = [
@@ -14,6 +14,7 @@ const FILES = [
   './js/dashboard.js',
   './js/sync.js',
   './js/kitchen.js',
+  './js/names.js',
   './js/basics.js',
   './js/model.js',
   './js/store.js',
